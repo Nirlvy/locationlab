@@ -1,0 +1,27 @@
+package dev.nirlvy.locationlab.core;
+
+/** Scope decisions shared by IPC and system delivery. Android UIDs include a user prefix. */
+public final class GlobalScope {
+  private GlobalScope() {}
+
+  /** Clearing radio inputs is compatible with the tested AMap app, not arbitrary embedded SDKs. */
+  public static boolean isolateSources(boolean active, boolean requested, String callerPackage) {
+    return active && requested && "com.autonavi.minimap".equals(callerPackage);
+  }
+
+  public static boolean application(int uid, int ownerUid, String pkg, String controller) {
+    int appId = uid % 100000;
+    return uid >= 0
+        && uid / 100000 == ownerUid / 100000
+        && appId >= 10000
+        && appId <= 19999
+        && pkg != null
+        && !pkg.isBlank()
+        && !controller.equals(pkg);
+  }
+
+  public static boolean replace(
+      int uid, int ownerUid, String pkg, String controller, boolean bypass, boolean emergency) {
+    return !bypass && !emergency && application(uid, ownerUid, pkg, controller);
+  }
+}

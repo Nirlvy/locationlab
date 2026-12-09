@@ -1,0 +1,14 @@
+.tools/
+.gradle/
+**/build/
+local.properties
+signing/
+outputs/
+downloads/
+design/preview-check.html
+design/preview-*.png
+design/shanghai-osm.json
+.codex-attachments/
+*.jks
+*.keystore
+design/

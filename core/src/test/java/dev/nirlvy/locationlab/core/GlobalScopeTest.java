@@ -1,0 +1,46 @@
+package dev.nirlvy.locationlab.core;
+
+import static org.junit.Assert.*;
+
+import org.junit.Test;
+
+public class GlobalScopeTest {
+  private static final String OWNER = "dev.nirlvy.locationlab";
+
+  @Test
+  public void embeddedMapSdksKeepRadioSourcesEvenWhenGlobalIsolationIsRequested() {
+    assertFalse(GlobalScope.isolateSources(true, true, "com.example.embeddedmaps"));
+    assertFalse(GlobalScope.isolateSources(true, true, "com.autonavi.minimap.other"));
+    assertFalse(GlobalScope.isolateSources(true, true, null));
+    assertTrue(GlobalScope.isolateSources(true, true, "com.autonavi.minimap"));
+  }
+
+  @Test
+  public void sourceIsolationNeedsBothAnActiveSessionAndExplicitSetting() {
+    assertFalse(GlobalScope.isolateSources(false, true, "com.autonavi.minimap"));
+    assertFalse(GlobalScope.isolateSources(true, false, "com.autonavi.minimap"));
+  }
+
+  @Test
+  public void multipleAppsAreIncludedWithoutPackageConfiguration() {
+    assertTrue(GlobalScope.replace(10123, 10456, "one.app", OWNER, false, false));
+    assertTrue(GlobalScope.replace(10789, 10456, "another.app", OWNER, false, false));
+  }
+
+  @Test
+  public void controllerSystemAndIsolatedProcessesAreExcluded() {
+    assertFalse(GlobalScope.application(10456, 10456, OWNER, OWNER));
+    assertFalse(GlobalScope.application(1000, 10456, "android", OWNER));
+    assertFalse(GlobalScope.application(99001, 10456, "one.app", OWNER));
+    assertFalse(GlobalScope.application(20123, 10456, "one.app", OWNER));
+    assertFalse(GlobalScope.application(10123, 10456, null, OWNER));
+  }
+
+  @Test
+  public void otherUsersAndEmergencyBypassDoNotReceiveReplacement() {
+    assertFalse(GlobalScope.replace(110123, 10456, "one.app", OWNER, false, false));
+    assertTrue(GlobalScope.replace(110123, 110456, "one.app", OWNER, false, false));
+    assertFalse(GlobalScope.replace(10123, 10456, "one.app", OWNER, true, false));
+    assertFalse(GlobalScope.replace(10123, 10456, "one.app", OWNER, false, true));
+  }
+}

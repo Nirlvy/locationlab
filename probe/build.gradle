@@ -1,0 +1,26 @@
+plugins { id 'com.android.application' }
+def signingData = new Properties()
+rootProject.file('signing/local.properties').withInputStream { signingData.load(it) }
+android {
+    namespace 'dev.nirlvy.locationlab.probe'
+    compileSdk 37
+    buildToolsVersion '36.0.0'
+    defaultConfig {
+        applicationId 'dev.nirlvy.locationlab.probe'; minSdk 31; targetSdk 37; versionCode 4; versionName '0.1.3'
+        manifestPlaceholders = [appLabel: '定点接收端']
+    }
+    signingConfigs { localTest { storeFile rootProject.file('signing/location-dev.jks'); storePassword signingData.getProperty('storePassword'); keyAlias 'location'; keyPassword signingData.getProperty('storePassword') } }
+    buildTypes {
+        debug { signingConfig signingConfigs.localTest }
+        release { signingConfig signingConfigs.localTest; minifyEnabled false }
+        globalCheck {
+            initWith debug
+            applicationIdSuffix '.global'
+            manifestPlaceholders = [appLabel: '定点全局验证']
+            matchingFallbacks = ['debug']
+        }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    lint { abortOnError true }
+}
+dependencies { implementation project(':access') }
