@@ -156,7 +156,7 @@ Release 文件分别位于 `app/build/outputs/apk/release/` 和 `probe/build/out
 
 ## 用 GitHub Actions 发布
 
-每次推送到 `main` 都会自动打包、签名。到 [定点 · 构建与发布](https://github.com/Nirlvy/locationlab/actions/workflows/publish-locationlab.yml) 打开对应提交，在 **Artifacts** 中下载 `LocationLab-版本号-signed`，包含主程序、接收端及 SHA-256 校验文件。签名包保留 30 天。
+每次推送到 `main` 都会自动打包、签名。到 [定点 · 构建与发布](https://github.com/Nirlvy/locationlab/actions/workflows/publish-locationlab.yml) 打开对应提交，在 **Artifacts** 中下载 `LocationLab-版本号-signed`，解压后即可安装。压缩包包含主程序、接收端和 SHA-256 校验文件，保留 30 天。`unsigned` 是签名前的临时文件，无法直接安装。
 
 当主程序的版本号首次发布时，工作流自动创建同名版本标签和 [GitHub Release](https://github.com/Nirlvy/locationlab/releases)。同版本后续提交会生成新的构建产物，保留原 Release。要发布下一版，在 `app/build.gradle` 里更新 `versionName` 和 `versionCode` 后推送即可。接收端独立维护版本号。
 
@@ -182,7 +182,7 @@ Release 文件分别位于 `app/build/outputs/apk/release/` 和 `probe/build/out
 | `access/` | 两个应用共用的权限流程、定位来源和界面组件 |
 | `probe/` | 独立接收端，另有用于独立包名验证的 globalCheck 变体 |
 | `scripts/` | 签名初始化、模拟位置授权和事件查询、APK 检查和脚本测试 |
-| `.github/workflows/` | 版本标签发布和手动签名验证 |
+| `.github/workflows/` | 推送到 `main` 时自动打包、签名，首次发布新版本时创建 Release |
 
 [0.3.3 多源搜索与定位实测](docs/review-0.3.3.md) · [0.3.2 地点搜索验证](docs/search-0.3.2.md) · [0.3.1 后台和熄屏实测](docs/review-0.3.1.md) · [0.3.0 项目审阅与真机验证](docs/review-0.3.0.md) · [地图数据署名](https://www.openstreetmap.org/copyright) · [FakeLoc 许可声明](app/src/main/assets/licenses/FakeLoc-MIT.txt)
 
