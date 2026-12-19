@@ -188,7 +188,12 @@ public final class MainActivity extends Activity {
         v ->
             new CompatibilityDialog(this, ui)
                 .show(
-                    config(), candidate, this::startLocation, this::stopSession, this::openTarget));
+                    config(),
+                    candidate,
+                    mode == LocationMode.ROOT,
+                    this::startLocation,
+                    this::stopSession,
+                    this::openTarget));
     checks.addView(compatibility);
     root.addView(checks);
 
@@ -576,7 +581,6 @@ public final class MainActivity extends Activity {
             ? "权限已就绪  ·  检查权限与运行状态  ›"
             : "需要设置  ·  " + AccessChecks.summary(access, mode.usesMock) + "  ›");
     permissionSummary.setTextColor(ready ? muted : accent);
-    compatibility.setVisibility(mode.usesMock ? View.VISIBLE : View.GONE);
     accessDialog.refresh();
     targetSummary.setVisibility(mode.usesModule ? View.VISIBLE : View.GONE);
     var p = SessionStore.prefs(this);
@@ -630,15 +634,16 @@ public final class MainActivity extends Activity {
     else if (exampleTest) message = "临时测试点 · " + CompatibilityDialog.EXAMPLE_NAME + " · 首页选点保留";
     else if (active && dirty) message = "新位置待应用 · 运行中：" + format(SessionStore.point(this));
     else if (active && mode == LocationMode.ROOT) {
-      long used = p.getLong("hook_used", 0), seen = p.getLong("hook_seen", 0);
-      if (systemConnected && p.getLong("system_replacements", 0) > 0)
-        message = "系统已处理 " + p.getLong("system_replacements", 0) + " 个位置 · 请核对接收结果";
-      else if (Lease.alive(true, p.getLong("hook_callback_seen", 0), now, 4000))
-        message = "应用模块报告已处理位置回调 · 请在应用中核对";
-      else if (Lease.alive(true, used, now, 4000)) message = "应用模块已报告读取坐标";
-      else if (systemConnected && routes > 0) message = "系统框架已连接 · 等待定位请求";
-      else if (Lease.alive(true, seen, now, 4000)) message = "应用模块已连接 · 等待取位";
-      else message = systemConnected ? "系统未接入定位接口，请查看诊断" : "未收到模块报告 · 可停止后选「Root 兼容」";
+      String updates = SessionStore.rootStatus(p, now, false);
+      if (SessionStore.periodic(p, now)) {
+        message = updates;
+      } else if (systemConnected && routes > 0) {
+        message = updates + " · 模块处理 " + p.getLong("system_replacements", 0) + " 次";
+      } else if (Lease.alive(true, p.getLong("hook_seen", 0), now, 4000)) {
+        message = updates + " · 应用回调 " + p.getLong("hook_callbacks", 0) + " 次";
+      } else {
+        message = systemConnected ? "系统未接入定位接口，请查看诊断" : "等待模块连接 · 查看作用范围";
+      }
     } else if (active) {
       String warning = p.getString("provider_warning", "");
       message =
@@ -652,7 +657,13 @@ public final class MainActivity extends Activity {
               ? p.getString("error", "")
               : systemPending ? "模拟通道待清理，请保留模拟位置授权并点停止" : GoogleMockController.get(this).status();
     } else if (mode == LocationMode.ROOT && p.getString("error", "").isBlank()) {
-      message = "只处理已有定位请求。需要持续输出可选「Root 兼容」";
+      message =
+          SessionStore.periodic(p, now)
+              ? "支持定时更新 · 无需模拟位置授权"
+              : systemConnected
+                      && !BuildConfig.VERSION_NAME.equals(p.getString("system_version", ""))
+                  ? "重启手机加载新系统模块 · 无需模拟位置授权"
+                  : "等待定位请求 · 无需模拟位置授权";
     } else
       message = p.getString("error", "").isBlank() ? "拖动地图或搜索地点，准备好后开始" : p.getString("error", "");
     if (SessionStore.trial != null)
@@ -665,7 +676,7 @@ public final class MainActivity extends Activity {
     ui.dialog()
         .setTitle("定位模式")
         .setSingleChoiceItems(
-            new String[] {"无 Root · 系统模拟", "Root 兼容 · 系统模拟 + SDK 适配", "仅 Root 模块 · 不启动系统模拟"},
+            new String[] {"无 Root · 系统模拟", "Root 兼容 · 系统模拟 + SDK 适配", "仅 Root 模块 · 无需模拟位置授权"},
             Arrays.asList(options).indexOf(mode),
             (d, i) -> {
               mode = options[i];
@@ -854,7 +865,10 @@ public final class MainActivity extends Activity {
     boolean connected =
         Lease.alive(true, p.getLong("system_seen", 0), SystemClock.elapsedRealtime(), 4000);
     String framework =
-        "仅 Root 模块 · 等待系统或应用原有的定位请求。应用勾选后还需打开并发起定位。"
+        "仅 Root 模块 · "
+            + (SessionStore.periodic(p, SystemClock.elapsedRealtime())
+                ? "每秒向有效请求提供带模拟标记的位置，系统按请求条件决定是否投递。"
+                : "未接入定时更新。连接模块后将主动请求系统定位，等待可用数据。")
             + "\n系统模块："
             + (connected
                 ? p.getString("system_version", "未知")
@@ -866,7 +880,12 @@ public final class MainActivity extends Activity {
             + clientInfo();
     if (!SessionStore.active(this)) return framework;
     return framework
-        + "\n本次系统位置处理："
+        + (SessionStore.rootUpdates == null
+            ? ""
+            : "\n" + SessionStore.rootStatus(p, SystemClock.elapsedRealtime(), true))
+        + "\n"
+        + SessionStore.screenStatus
+        + "\n本次系统原有位置处理："
         + p.getLong("system_replacements", 0)
         + (p.getString("system_error", "").isBlank()
             ? ""
@@ -932,8 +951,8 @@ public final class MainActivity extends Activity {
                 + "多源搜索查询系统、Photon、城镇地名和已配置密钥的高德、百度、腾讯地图。密钥在本机加密保存。点搜索后才提交关键词和指定城市，不附加手机定位。\n\n"
                 + "分享地点到定点只预填内容。点击解析高德短链会向高德请求地点信息。\n\n"
                 + "收藏和最近选择均保存在本机。收藏夹可直接获取当前位置，清空最近选择会保留收藏。\n\n"
-                + "仅 Root 模块需要在 LSPosed / Vector 启用定点。系统定位勾选系统框架并重启，应用内适配需要勾选相应应用。Root"
-                + " 兼容保留系统模拟，模块只参与支持的高德 SDK 适配。\n\n"
+                + "仅 Root 模块向有效请求定时提供测试位置。系统不支持时会主动请求定位，可能增加耗电。系统定位需要在 LSPosed / Vector"
+                + " 勾选系统框架并重启，应用内适配需要勾选相应应用。Root 兼容保留系统模拟，模块只参与支持的高德 SDK 适配。\n\n"
                 + "本应用不上传模拟坐标日志。启用模块时，同一用户的普通应用可读取所选测试坐标。停止后外部读取不返回历史坐标，且不会自动恢复运行。")
         .setNeutralButton(
             "地图数据来源",

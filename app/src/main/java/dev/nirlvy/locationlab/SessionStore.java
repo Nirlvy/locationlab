@@ -7,6 +7,7 @@ import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.DeliveryCheck;
 import dev.nirlvy.locationlab.core.LocationMode;
 import dev.nirlvy.locationlab.core.ModuleClients;
+import dev.nirlvy.locationlab.core.RootUpdates;
 import dev.nirlvy.locationlab.core.SessionLatch;
 
 public final class SessionStore {
@@ -18,6 +19,7 @@ public final class SessionStore {
   static volatile DeliveryCheck trial;
   static volatile ModuleClients clients = new ModuleClients();
   static String screenStatus = "";
+  static RootUpdates rootUpdates;
 
   // Service, controller and ContentProvider share one process. Persisting two heartbeats
   // per second creates unnecessary disk I/O and a stale heartbeat cannot survive a restart.
@@ -48,6 +50,20 @@ public final class SessionStore {
 
   static boolean running() {
     return latch.owned();
+  }
+
+  static boolean periodic(SharedPreferences p, long now) {
+    return p.getBoolean("system_periodic", false)
+        && dev.nirlvy.locationlab.core.Lease.alive(true, p.getLong("system_seen", 0), now, 4000);
+  }
+
+  static String rootStatus(SharedPreferences p, long now, boolean detailed) {
+    if (periodic(p, now)) {
+      long count = p.getLong("periodic_count", 0);
+      return count == 0 ? "定时更新已就绪 · 等待有效定位请求" : "系统定时更新 · 已受理 " + count + " 次";
+    }
+    if (rootUpdates == null) return "正在连接";
+    return detailed ? rootUpdates.report(now) : rootUpdates.summary(now);
   }
 
   public static Coordinate point(Context c) {
@@ -84,6 +100,7 @@ public final class SessionStore {
           .remove("sdk_lat")
           .remove("sdk_lon")
           .putLong("system_replacements", 0)
+          .putLong("periodic_count", 0)
           .putLong("system_used", 0)
           .putLong("started", SystemClock.elapsedRealtime())
           .apply();

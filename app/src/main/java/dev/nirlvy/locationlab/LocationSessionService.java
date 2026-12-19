@@ -10,7 +10,9 @@ import android.os.*;
 import dev.nirlvy.locationlab.access.AccessChecks;
 import dev.nirlvy.locationlab.access.LocationSources;
 import dev.nirlvy.locationlab.core.Coordinate;
+import dev.nirlvy.locationlab.core.Lease;
 import dev.nirlvy.locationlab.core.LocationMode;
+import dev.nirlvy.locationlab.core.RootUpdates;
 import java.util.*;
 
 public final class LocationSessionService extends Service {
@@ -23,6 +25,7 @@ public final class LocationSessionService extends Service {
   private boolean running;
   private GoogleMockController google;
   private ScreenOffGuard screen;
+  private RootLocationRequests rootRequests;
   private CompatibilityTrial trial;
   private long wallTime, elapsedNanos, nextProviderCheck;
   private final BroadcastReceiver display =
@@ -70,8 +73,8 @@ public final class LocationSessionService extends Service {
                 LocationSessionService.this, Manifest.permission.ACCESS_FINE_LOCATION))
               throw new IllegalStateException("精确位置授权已撤销，请重新授权");
             if (!manager.isLocationEnabled()) throw new IllegalStateException("系统定位已关闭，模拟已停止");
+            boolean interactive = updateScreen(now);
             if (mode.usesMock) {
-              boolean interactive = updateScreen(now);
               if (trial != null) trial.sample(now, interactive, point);
               boolean checkProviders = now >= nextProviderCheck;
               if (checkProviders) nextProviderCheck = now + 5000;
@@ -79,6 +82,14 @@ public final class LocationSessionService extends Service {
               providers.push(checkProviders);
               reportProviders();
               google.push(point);
+            } else {
+              var p = SessionStore.prefs(LocationSessionService.this);
+              boolean connected =
+                  (p.getInt("system_routes", 0) > 0
+                          && Lease.alive(true, p.getLong("system_seen", 0), now, 4000))
+                      || Lease.alive(true, p.getLong("hook_seen", 0), now, 4000);
+              // A periodic system module works without turning on a separate GPS request.
+              rootRequests.update(connected && !SessionStore.periodic(p, now), now);
             }
             SessionStore.pulse();
             // Include binder work in the interval, and never emit a catch-up burst.
@@ -121,7 +132,6 @@ public final class LocationSessionService extends Service {
       if (!running && providers.needsCleanup())
         throw new IllegalStateException("上次模拟尚未清理，请恢复模拟位置授权后点停止");
       int seconds = intent.getIntExtra("test_seconds", 0);
-      if (seconds != 0 && !requestedMode.usesMock) throw new IllegalArgumentException("限时测试需要系统模拟");
       boolean timed = trial != null || seconds != 0;
       NotificationManager nm = getSystemService(NotificationManager.class);
       nm.createNotificationChannel(
@@ -151,11 +161,18 @@ public final class LocationSessionService extends Service {
         startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
       else startForeground(1, n);
       point = candidate;
-      if (!running && requestedMode.usesMock) {
-        beginFrame();
-        providers.start(LocationSources.system(manager));
+      if (!running) {
+        if (requestedMode.usesMock) {
+          beginFrame();
+          providers.start(LocationSources.system(manager));
+          nextProviderCheck = SystemClock.elapsedRealtime() + 5000;
+          reportProviders();
+          google.start();
+        } else {
+          SessionStore.rootUpdates = new RootUpdates();
+          rootRequests = new RootLocationRequests(manager, SessionStore.rootUpdates);
+        }
         startScreenGuard();
-        nextProviderCheck = SystemClock.elapsedRealtime() + 5000;
         if (seconds != 0)
           trial =
               new CompatibilityTrial(
@@ -165,8 +182,6 @@ public final class LocationSessionService extends Service {
                   new ArrayList<>(
                       new TreeSet<>(SessionStore.prefs(this).getStringSet("owned", Set.of()))),
                   () -> finish(""));
-        reportProviders();
-        google.start();
       }
       mode = requestedMode;
       SessionStore.update(this, point, mode, intent.getBooleanExtra("source_isolation", false));
@@ -263,6 +278,11 @@ public final class LocationSessionService extends Service {
     if (trial != null) {
       trial.end();
       trial = null;
+    }
+    if (rootRequests != null) {
+      rootRequests.stop();
+      rootRequests = null;
+      SessionStore.rootUpdates = null;
     }
     SessionStore.screenStatus = "";
     google.stop();

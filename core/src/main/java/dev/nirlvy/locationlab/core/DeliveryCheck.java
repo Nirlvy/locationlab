@@ -102,9 +102,15 @@ public final class DeliveryCheck {
 
   public static Result classify(
       long now, long applied, long recorded, boolean mock, double metres) {
+    Result result = compareFix(now, applied, recorded, metres);
+    if (!mock && (result == Result.MATCH || result == Result.DEVIATION)) return Result.UNMARKED;
+    return result;
+  }
+
+  /** Root trials compare a recipient's fresh coordinates independently of Android's mock flag. */
+  public static Result compareFix(long now, long applied, long recorded, double metres) {
     if (recorded <= 0 || !Double.isFinite(metres) || metres < 0) return Result.MISSING;
     if (recorded < applied || recorded > now || now - recorded > 3500) return Result.STALE;
-    if (!mock) return Result.UNMARKED;
     return metres <= 1.0 ? Result.MATCH : Result.DEVIATION;
   }
 
@@ -113,14 +119,9 @@ public final class DeliveryCheck {
     sources.computeIfAbsent(provider, k -> new Counts()).add(result);
   }
 
-  public String report(long now) {
+  public String timing(long now) {
     StringBuilder text =
-        new StringBuilder(
-            String.format(
-                Locale.ROOT,
-                "已测 %.1f 秒 · 最长回读间隔 %.1f 秒",
-                (now - started) / 1000.0,
-                Math.max(longestGap, now - lastSample) / 1000.0));
+        new StringBuilder(String.format(Locale.ROOT, "已测 %.1f 秒", (now - started) / 1000.0));
     if (screenOffPeriods != 0) {
       long current = currentScreenOff(now);
       text.append(
@@ -131,6 +132,14 @@ public final class DeliveryCheck {
               (screenOffTotal + current) / 1000.0,
               Math.max(longestScreenOff, current) / 1000.0));
     }
+    return text.toString();
+  }
+
+  public String report(long now) {
+    StringBuilder text = new StringBuilder(timing(now));
+    text.append(
+        String.format(
+            Locale.ROOT, " · 最长回读间隔 %.1f 秒", Math.max(longestGap, now - lastSample) / 1000.0));
     if (phases.isEmpty()) return text.append("\n暂无有效采样周期").toString();
     text.append("\n一致次数 / 回读次数");
     phases.forEach((phase, count) -> append(text, phase.label, count));

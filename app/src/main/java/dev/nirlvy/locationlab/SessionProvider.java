@@ -40,7 +40,10 @@ public final class SessionProvider extends ContentProvider {
     var clients = SessionStore.clients;
     boolean live = SessionStore.active(getContext());
     LocationMode mode = LocationMode.from(p.getString("mode", ""));
-    boolean active = live && mode == LocationMode.ROOT;
+    // During a timed Root test the independent probe must see exactly what Android sent.
+    // Never let its own app module turn a failed system delivery into a passing comparison.
+    boolean rawProbe = SessionStore.trial != null && SessionStore.PROBE.equals(callerPackage);
+    boolean active = live && mode == LocationMode.ROOT && !rawProbe;
     boolean appReport =
         live
             && mode != null
@@ -54,20 +57,27 @@ public final class SessionProvider extends ContentProvider {
     // only "active" and must leave those fixes alone, including their platform mock flag.
     boolean sdkOnly =
         appReport
+            && !rawProbe
             && mode == LocationMode.ROOT_COMPAT
             && extras.getBoolean("supports_sdk_only", false)
             && extras.getInt("sdk_routes", 0) > 0;
     // This is diagnostic liveness, not a security attestation.
     if (!diagnostic && system && extras != null) {
       int count = active ? Math.max(0, extras.getInt("system_replacements", 0)) : 0;
+      int accepted =
+          active && extras.getLong("periodic_session", -1) == p.getLong("started", 0)
+              ? Math.max(0, extras.getInt("periodic_count", 0))
+              : 0;
       var edit =
           p.edit()
               .putLong("system_seen", SystemClock.elapsedRealtime())
               .putString("system_version", extras.getString("module_version", "未知"))
               .putInt("system_routes", extras.getInt("system_routes", 0))
+              .putBoolean("system_periodic", extras.getBoolean("system_periodic"))
               .putString("system_error", extras.getString("system_error", ""))
-              .putLong("system_replacements", p.getLong("system_replacements", 0) + count);
-      if (count > 0) edit.putLong("system_used", SystemClock.elapsedRealtime());
+              .putLong("system_replacements", p.getLong("system_replacements", 0) + count)
+              .putLong("periodic_count", p.getLong("periodic_count", 0) + accepted);
+      if (count > 0 || accepted > 0) edit.putLong("system_used", SystemClock.elapsedRealtime());
       edit.apply();
     } else if (appReport) {
       var edit = p.edit().putLong("hook_seen", SystemClock.elapsedRealtime());
@@ -128,6 +138,12 @@ public final class SessionProvider extends ContentProvider {
     }
     result.putString("scope", "all");
     result.putInt("owner_uid", owner);
+    if (system && active) {
+      result.putBoolean("periodic", true);
+      result.putLong("started", p.getLong("started", 0));
+      var trial = SessionStore.trial;
+      if (trial != null) result.putLong("trial_deadline", trial.deadline());
+    }
     result.putString(
         "target", callerPackage); // Lets already loaded 0.1.5 app hooks finish gracefully.
     // Resolve by Binder-validated caller identity, not the SDK's presence or an untrusted extra.
@@ -138,6 +154,7 @@ public final class SessionProvider extends ContentProvider {
     if (diagnostic) {
       // A normal diagnostic read must never count as a module handshake / usage report.
       result.putBoolean("session_active", live);
+      result.putBoolean("root_trial", rawProbe && live && mode == LocationMode.ROOT);
       var trial = SessionStore.trial;
       if (live && trial != null) result.putLong("trial_deadline", trial.deadline());
       result.putBoolean("session_stalled", !live && SessionStore.running());
@@ -158,6 +175,8 @@ public final class SessionProvider extends ContentProvider {
       result.putLong("system_seen", p.getLong("system_seen", 0));
       result.putLong("system_used", p.getLong("system_used", 0));
       result.putInt("system_routes", p.getInt("system_routes", 0));
+      result.putBoolean("system_periodic", p.getBoolean("system_periodic", false));
+      result.putLong("periodic_count", p.getLong("periodic_count", 0));
       result.putLong("system_replacements", p.getLong("system_replacements", 0));
       result.putLong("longest_gap", SessionStore.longestGap());
       result.putString("provider_warning", p.getString("provider_warning", ""));

@@ -1,5 +1,7 @@
 package dev.nirlvy.locationlab.core;
 
+import java.util.Set;
+
 /** Scope decisions shared by IPC and system delivery. Android UIDs include a user prefix. */
 public final class GlobalScope {
   private GlobalScope() {}
@@ -12,6 +14,8 @@ public final class GlobalScope {
   public static boolean application(int uid, int ownerUid, String pkg, String controller) {
     int appId = uid % 100000;
     return uid >= 0
+        && ownerUid >= 0
+        && uid != ownerUid
         && uid / 100000 == ownerUid / 100000
         && appId >= 10000
         && appId <= 19999
@@ -21,7 +25,17 @@ public final class GlobalScope {
   }
 
   public static boolean replace(
-      int uid, int ownerUid, String pkg, String controller, boolean bypass, boolean emergency) {
-    return !bypass && !emergency && application(uid, ownerUid, pkg, controller);
+      int uid,
+      int ownerUid,
+      String pkg,
+      String controller,
+      boolean bypass,
+      boolean emergency,
+      Set<Integer> providerUids) {
+    // Some OEM network providers run under ordinary app UIDs and consume GPS themselves.
+    return !bypass
+        && !emergency
+        && !providerUids.contains(uid)
+        && application(uid, ownerUid, pkg, controller);
   }
 }

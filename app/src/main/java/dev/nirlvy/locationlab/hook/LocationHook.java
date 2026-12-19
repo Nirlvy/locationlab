@@ -139,9 +139,6 @@ public final class LocationHook implements IXposedHookLoadPackage {
     hook("hasBearing", () -> true);
     hook("getAltitude", () -> 0d);
     hook("hasAltitude", () -> true);
-    // Test the consuming app's ordinary-location branch, within its explicit module scope.
-    hook("isMock", () -> false);
-    hook("isFromMockProvider", () -> false);
   }
 
   private static void hookDelivery(String className, String method) {
@@ -174,6 +171,7 @@ public final class LocationHook implements IXposedHookLoadPackage {
     if (value instanceof Location location) {
       // Updating the object closes the gap left by getter-only hooks when consumers copy fields,
       // parcel a fix, or pass it to native code. Preserve the real fix's timestamps and provider.
+      if (Build.VERSION.SDK_INT >= 31) location.setMock(true);
       location.setLatitude(s.lat);
       location.setLongitude(s.lon);
       location.setAccuracy(5f);

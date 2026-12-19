@@ -4,24 +4,33 @@ import android.content.Context;
 import android.location.Location;
 import android.os.*;
 import de.robv.android.xposed.*;
+import dev.nirlvy.locationlab.MockFix;
 import dev.nirlvy.locationlab.SessionProvider;
 import dev.nirlvy.locationlab.SessionStore;
+import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.GlobalScope;
 import dev.nirlvy.locationlab.core.Lease;
 import java.lang.reflect.Method;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 /** Per-recipient copies inside the system location service; never changes the provider's cache. */
 final class SystemLocationHook {
-  private record State(boolean active, double lat, double lon, long beat, int ownerUid) {}
+  private record State(
+      Coordinate point, long beat, int ownerUid, long deadline, Set<Integer> providerUids) {}
 
-  private static volatile State state = new State(false, 0, 0, 0, -1);
+  private static final State OFF = new State(null, 0, -1, 0, Set.of());
+  private static volatile State state = OFF;
   private static final AtomicBoolean started = new AtomicBoolean();
   private static final AtomicInteger replacements = new AtomicInteger();
   private static volatile String error = "";
   private static int routes;
+  // Only the session worker creates these results. Do not count them again as provider fixes.
+  private static volatile Object periodicResult;
 
   static void install(ClassLoader loader) {
     try {
@@ -35,7 +44,7 @@ final class SystemLocationHook {
             protected void afterHookedMethod(MethodHookParam p) {
               try {
                 Context context = (Context) XposedHelpers.getObjectField(p.thisObject, "mContext");
-                start(context);
+                start(context, p.thisObject);
               } catch (Throwable e) {
                 XposedBridge.log("DingDian: system context unavailable");
               }
@@ -53,16 +62,17 @@ final class SystemLocationHook {
               protected void beforeHookedMethod(MethodHookParam p) {
                 try {
                   State s = live();
-                  if (s == null || p.args.length != 1 || p.args[0] == null) return;
+                  if (s == null
+                      || p.args.length != 1
+                      || p.args[0] == null
+                      || p.args[0] == periodicResult) return;
                   Object registration = p.thisObject;
                   Object owner = XposedHelpers.getObjectField(registration, "this$0");
-                  Object identity = XposedHelpers.callMethod(registration, "getIdentity");
-                  Object request = XposedHelpers.callMethod(registration, "getRequest");
-                  if (!eligible(owner, identity, request, s)) return;
+                  if (!eligible(owner, registration, s)) return;
                   // The original method still performs expiry, coarse-location and AppOps checks.
                   Object copy = XposedHelpers.callMethod(p.args[0], "deepCopy");
                   List<?> fixes = (List<?>) XposedHelpers.callMethod(copy, "asList");
-                  for (Object fix : fixes) if (fix instanceof Location l) apply(l, s);
+                  for (Object fix : fixes) if (fix instanceof Location l) MockFix.fill(l, s.point);
                   p.args[0] = copy;
                   replacements.addAndGet(fixes.size());
                 } catch (Throwable failure) {
@@ -87,7 +97,7 @@ final class SystemLocationHook {
                     || p.args.length != 3) return;
                 if (!eligible(p.thisObject, p.args[1], p.args[0], s)) return;
                 Location copy = new Location(original);
-                apply(copy, s);
+                MockFix.fill(copy, s.point);
                 // Re-apply Android's precision limit after replacing a permitted cached result.
                 Object permitted =
                     XposedHelpers.callMethod(p.thisObject, "getPermittedLocation", copy, p.args[2]);
@@ -124,7 +134,18 @@ final class SystemLocationHook {
 
   private static State live() {
     State s = state;
-    return Lease.alive(s.active, s.beat, SystemClock.elapsedRealtime(), 3500) ? s : null;
+    long now = SystemClock.elapsedRealtime();
+    return Lease.alive(s.point != null, s.beat, now, 3500) && (s.deadline == 0 || now < s.deadline)
+        ? s
+        : null;
+  }
+
+  private static boolean eligible(Object manager, Object registration, State s) {
+    return eligible(
+        manager,
+        XposedHelpers.callMethod(registration, "getIdentity"),
+        XposedHelpers.callMethod(registration, "getRequest"),
+        s);
   }
 
   private static boolean eligible(Object manager, Object identity, Object request, State s) {
@@ -133,48 +154,116 @@ final class SystemLocationHook {
     boolean bypass = (boolean) XposedHelpers.callMethod(request, "isBypass");
     Object emergencyHelper = XposedHelpers.getObjectField(manager, "mEmergencyHelper");
     boolean emergency = (boolean) XposedHelpers.callMethod(emergencyHelper, "isInEmergency", 0L);
-    return GlobalScope.replace(uid, s.ownerUid, pkg, SessionStore.PACKAGE, bypass, emergency);
+    return GlobalScope.replace(
+        uid, s.ownerUid, pkg, SessionStore.PACKAGE, bypass, emergency, s.providerUids);
   }
 
-  private static void apply(Location l, State s) {
-    l.setLatitude(s.lat);
-    l.setLongitude(s.lon);
-    l.setAccuracy(5);
-    l.setAltitude(0);
-    l.setSpeed(0);
-    l.setBearing(0);
+  private static State snapshot(Object service, Bundle result) {
+    if (result == null
+        || !result.getBoolean("active")
+        || !"all".equals(result.getString("scope"))
+        || result.getInt("owner_uid", -1) < 0) return OFF;
+    // Resolve provider identities outside the listener locks. Never feed a provider its
+    // own simulated input: another provider could otherwise cache that copy as a new fix.
+    Set<Integer> excluded = new HashSet<>();
+    for (String name : new String[] {"gps", "network", "fused", "passive"}) {
+      Object manager = XposedHelpers.callMethod(service, "getLocationProviderManager", name);
+      if (manager == null) continue;
+      Object identity = XposedHelpers.callMethod(manager, "getProviderIdentity");
+      if (identity != null) excluded.add((int) XposedHelpers.callMethod(identity, "getUid"));
+    }
+    return new State(
+        new Coordinate(result.getDouble("lat", Double.NaN), result.getDouble("lon", Double.NaN)),
+        result.getLong("beat"),
+        result.getInt("owner_uid"),
+        result.getLong("trial_deadline"),
+        Set.copyOf(excluded));
   }
 
-  private static void start(Context context) {
+  // Use the normal active-registration multiplexer. acceptLocationChange still enforces
+  // expiry, permission precision, minimum interval/distance, AppOps and update limits.
+  // Never call listener transports, update the provider cache or create a registration.
+  private static int offer(Object service, Class<?> resultType, String provider, State s) {
+    Object manager = XposedHelpers.callMethod(service, "getLocationProviderManager", provider);
+    if (manager == null) return 0;
+    Location fix = new Location(provider);
+    fix.setTime(System.currentTimeMillis());
+    fix.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
+    MockFix.fill(fix, s.point);
+    Object result = XposedHelpers.callStaticMethod(resultType, "wrap", List.of(fix));
+    int[] accepted = {0};
+    Function<Object, Object> operation =
+        registration -> {
+          if (live() != s || !eligible(manager, registration, s)) return null;
+          Object op = XposedHelpers.callMethod(registration, "acceptLocationChange", result);
+          if (op != null) accepted[0]++;
+          return op;
+        };
+    periodicResult = result;
+    try {
+      XposedHelpers.callMethod(manager, "deliverToListeners", operation);
+    } finally {
+      periodicResult = null;
+    }
+    return accepted[0];
+  }
+
+  private static void start(Context context, Object service) {
     if (!started.compareAndSet(false, true)) return;
     HandlerThread thread = new HandlerThread("DingDianSystemSession");
     thread.start();
     Handler worker = new Handler(thread.getLooper());
     worker.post(
         new Runnable() {
+          private Class<?> resultType =
+              Build.VERSION.SDK_INT >= 31
+                  ? XposedHelpers.findClassIfExists(
+                      "android.location.LocationResult", Location.class.getClassLoader())
+                  : null;
+          private long reportedSession;
+          private int accepted;
+
           @Override
           public void run() {
+            long next = SystemClock.uptimeMillis() + 1000;
             try {
               Bundle report = new Bundle();
               report.putString("module_version", dev.nirlvy.locationlab.BuildConfig.VERSION_NAME);
               report.putInt("system_routes", routes);
               report.putInt("system_replacements", replacements.getAndSet(0));
               report.putString("system_error", error);
+              report.putBoolean("system_periodic", resultType != null);
+              report.putLong("periodic_session", reportedSession);
+              report.putInt("periodic_count", accepted);
+              accepted = 0;
               Bundle result =
                   context.getContentResolver().call(SessionProvider.URI, "read", null, report);
-              state =
-                  result == null
-                      ? new State(false, 0, 0, 0, -1)
-                      : new State(
-                          result.getBoolean("active"),
-                          result.getDouble("lat"),
-                          result.getDouble("lon"),
-                          result.getLong("beat"),
-                          result.getInt("owner_uid", -1));
+              try {
+                state = snapshot(service, result);
+              } catch (Throwable unavailable) {
+                state = OFF;
+                resultType = null;
+                error = "无法核实系统定位服务 · " + unavailable.getClass().getSimpleName();
+              }
+              State s = live();
+              if (s != null && resultType != null && result.getBoolean("periodic")) {
+                reportedSession = result.getLong("started");
+                try {
+                  for (String name : new String[] {"gps", "network", "fused"}) {
+                    accepted += offer(service, resultType, name, s);
+                  }
+                  // Passive subscriptions only receive a copy when an active request was served.
+                  if (accepted > 0) accepted += offer(service, resultType, "passive", s);
+                } catch (Throwable unsupported) {
+                  // Vendor-specific dispatch contracts must fall back to ordinary provider events.
+                  resultType = null;
+                  error = "定时更新不可用 · " + unsupported.getClass().getSimpleName();
+                }
+              }
             } catch (Throwable e) {
-              state = new State(false, 0, 0, 0, -1);
+              state = OFF;
             }
-            worker.postDelayed(this, 1000);
+            worker.postAtTime(this, Math.max(next, SystemClock.uptimeMillis() + 50));
           }
         });
   }

@@ -124,7 +124,8 @@ public final class ProbeActivity extends Activity {
 
   private boolean trialAvailable(long now) {
     return sessionLive(now)
-        && LocationMode.hasMockOutput(diagnosis.getString("mode"))
+        && (LocationMode.hasMockOutput(diagnosis.getString("mode"))
+            || diagnosis.getBoolean("root_trial"))
         && diagnosis.getLong("trial_deadline") > now;
   }
 
@@ -143,6 +144,7 @@ public final class ProbeActivity extends Activity {
     try {
       startForegroundService(
           service
+              .putExtra("root_trial", diagnosis.getBoolean("root_trial"))
               .putExtra("trial_deadline", diagnosis.getLong("trial_deadline"))
               .putExtra("applied", diagnosis.getLong("applied")));
     } catch (RuntimeException failure) {
@@ -317,9 +319,12 @@ public final class ProbeActivity extends Activity {
         root && systemConnected
             ? "系统模块已连接 · "
                 + diagnosis.getInt("system_routes")
-                + "/3 类接口 · 处理 "
+                + "/3 类接口 · 原有位置 "
                 + diagnosis.getLong("system_replacements")
-                + " 个位置"
+                + " 次"
+                + (diagnosis.getBoolean("system_periodic")
+                    ? " · 定时受理 " + diagnosis.getLong("periodic_count") + " 次"
+                    : "")
             : root
                 ? AccessChecks.moduleText(
                     ModuleState.from(
@@ -327,6 +332,7 @@ public final class ProbeActivity extends Activity {
                 : mode == LocationMode.ROOT_COMPAT
                     ? "Root 兼容 · 正在输出系统模拟位置"
                     : "主 App 正在输出无 Root 模拟位置";
+    if (diagnosis.getBoolean("root_trial")) state += "\n纯 Root 限时验证 · 接收端应用模块不改写系统结果";
     if (!root && !diagnosis.getString("provider_warning", "").isBlank())
       state += "\n" + diagnosis.getString("provider_warning");
     if (diagnosis.getLong("longest_gap") > 3500) state += "\n更新曾中断，请检查定点的后台运行权限";

@@ -87,8 +87,25 @@ final class CompatibilityTrial {
     }
   }
 
+  static String describe(Context context, DeliveryCheck counts, long now) {
+    if (SessionStore.rootUpdates == null) return counts.report(now);
+    var p = SessionStore.prefs(context);
+    return "纯 Root · "
+        + counts.timing(now)
+        + "\n"
+        + SessionStore.rootStatus(p, now, true)
+        + "\n系统原有位置处理 "
+        + p.getLong("system_replacements", 0)
+        + " 次 · 应用模块回调 "
+        + p.getLong("hook_callbacks", 0)
+        + " 次"
+        + (p.getString("system_error", "").isBlank() ? "" : "\n" + p.getString("system_error", ""));
+  }
+
   private String report() {
-    return counts.report(SystemClock.elapsedRealtime()) + "\n" + SessionStore.screenStatus;
+    return describe(context, counts, SystemClock.elapsedRealtime())
+        + "\n"
+        + SessionStore.screenStatus;
   }
 
   void end() {

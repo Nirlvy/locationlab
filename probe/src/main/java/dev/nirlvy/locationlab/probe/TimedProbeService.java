@@ -27,7 +27,8 @@ public final class TimedProbeService extends Service {
   private Coordinate target;
   private PowerManager power;
   private long deadline, applied;
-  private boolean running, checking;
+  private boolean running, checking, rootTrial;
+  private int marked;
   private final Runnable watch =
       new Runnable() {
         @Override
@@ -83,6 +84,7 @@ public final class TimedProbeService extends Service {
     live = "正在核对限时会话…";
     try {
       long now = SystemClock.elapsedRealtime();
+      rootTrial = intent.getBooleanExtra("root_trial", false);
       deadline = intent.getLongExtra("trial_deadline", 0);
       applied = intent.getLongExtra("applied", 0);
       checks = new CallbackCheck(now, applied, deadline);
@@ -132,7 +134,10 @@ public final class TimedProbeService extends Service {
       return;
     }
     if (info == null
-        || !LocationMode.hasMockOutput(info.getString("mode"))
+        || (rootTrial
+            ? !info.getBoolean("root_trial")
+                || LocationMode.from(info.getString("mode")) != LocationMode.ROOT
+            : !LocationMode.hasMockOutput(info.getString("mode")))
         || !checks.confirm(
             now,
             info.getBoolean("session_active"),
@@ -162,21 +167,22 @@ public final class TimedProbeService extends Service {
     float[] distance = new float[1];
     Location.distanceBetween(
         target.latitude(), target.longitude(), fix.getLatitude(), fix.getLongitude(), distance);
+    long recorded = fix.getElapsedRealtimeNanos() / 1_000_000;
+    boolean mock = LocationSources.mock(fix);
+    if (rootTrial && mock) marked++;
     checks.record(
         source,
         now,
         !power.isInteractive(),
-        DeliveryCheck.classify(
-            now,
-            applied,
-            fix.getElapsedRealtimeNanos() / 1_000_000,
-            LocationSources.mock(fix),
-            distance[0]));
+        rootTrial
+            ? DeliveryCheck.compareFix(now, applied, recorded, distance[0])
+            : DeliveryCheck.classify(now, applied, recorded, mock, distance[0]));
   }
 
   private String summary() {
     if (checks == null || stream == null) return "";
     String details = checks.report(SystemClock.elapsedRealtime());
+    if (rootTrial) details = "纯 Root · 收到带模拟标记的回调 " + marked + " 次\n" + details;
     if (!stream.unavailable.isEmpty()) details += "\n" + String.join(" · ", stream.unavailable);
     if (!stream.cleanupWarning.isEmpty()) details += "\n" + stream.cleanupWarning;
     return details;
