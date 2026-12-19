@@ -9,6 +9,7 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.GlobalScope;
+import dev.nirlvy.locationlab.core.LocationMode;
 import java.util.HashSet;
 
 /** Read-only active test coordinates. Diagnostic detail is restricted to our signed apps. */
@@ -36,8 +37,26 @@ public final class SessionProvider extends ContentProvider {
             && !GlobalScope.application(caller, owner, callerPackage, SessionStore.PACKAGE))
       throw new SecurityException("不允许读取此会话");
     var p = SessionStore.prefs(getContext());
+    var clients = SessionStore.clients;
     boolean live = SessionStore.active(getContext());
-    boolean active = live && "root".equals(p.getString("mode", "mock"));
+    LocationMode mode = LocationMode.from(p.getString("mode", ""));
+    boolean active = live && mode == LocationMode.ROOT;
+    boolean appReport =
+        live
+            && mode != null
+            && mode.usesModule
+            && !diagnostic
+            && !system
+            && caller != owner
+            && extras != null
+            && !extras.getString("module_version", "").isBlank();
+    // System mock providers own Android fixes in compatibility mode. Older modules consume
+    // only "active" and must leave those fixes alone, including their platform mock flag.
+    boolean sdkOnly =
+        appReport
+            && mode == LocationMode.ROOT_COMPAT
+            && extras.getBoolean("supports_sdk_only", false)
+            && extras.getInt("sdk_routes", 0) > 0;
     // This is diagnostic liveness, not a security attestation.
     if (!diagnostic && system && extras != null) {
       int count = active ? Math.max(0, extras.getInt("system_replacements", 0)) : 0;
@@ -50,12 +69,7 @@ public final class SessionProvider extends ContentProvider {
               .putLong("system_replacements", p.getLong("system_replacements", 0) + count);
       if (count > 0) edit.putLong("system_used", SystemClock.elapsedRealtime());
       edit.apply();
-    } else if (active
-        && !diagnostic
-        && !system
-        && caller != owner
-        && extras != null
-        && !extras.getString("module_version", "").isBlank()) {
+    } else if (appReport) {
       var edit = p.edit().putLong("hook_seen", SystemClock.elapsedRealtime());
       var isolatedClients =
           new HashSet<>(p.getStringSet("hook_isolated_clients", java.util.Set.of()));
@@ -64,10 +78,7 @@ public final class SessionProvider extends ContentProvider {
         isolatedClients.add(callerPackage);
       else isolatedClients.remove(callerPackage);
       edit.putStringSet("hook_isolated_clients", isolatedClients);
-      var clients = new HashSet<>(p.getStringSet("hook_clients", java.util.Set.of()));
-      if (clients.size() < 100) clients.add(callerPackage);
-      edit.putStringSet("hook_clients", clients);
-      if (extras.getBoolean("used", false))
+      if (active && extras.getBoolean("used", false))
         edit.putLong("hook_used", SystemClock.elapsedRealtime());
       edit.putString("hook_version", reportText(extras, "module_version"));
       edit.putLong(
@@ -77,12 +88,17 @@ public final class SessionProvider extends ContentProvider {
           "hook_raw_events",
           p.getLong("hook_raw_events", 0) + Math.max(0, extras.getInt("raw_events", 0)));
       edit.putInt("hook_source_routes", extras.getInt("source_routes", 0));
-      int callbacks = Math.max(0, extras.getInt("callbacks", 0));
-      int objects = Math.max(0, extras.getInt("objects", 0));
+      int callbacks = active ? Math.max(0, extras.getInt("callbacks", 0)) : 0;
+      int objects = active ? Math.max(0, extras.getInt("objects", 0)) : 0;
       if (callbacks > 0) edit.putLong("hook_callback_seen", SystemClock.elapsedRealtime());
       edit.putLong("hook_callbacks", p.getLong("hook_callbacks", 0) + callbacks);
       edit.putLong("hook_objects", p.getLong("hook_objects", 0) + objects);
-      int sdkRewrites = Math.max(0, extras.getInt("sdk_rewrites", 0));
+      int sdkRewrites = active || sdkOnly ? Math.max(0, extras.getInt("sdk_rewrites", 0)) : 0;
+      clients.record(
+          callerPackage,
+          reportText(extras, "module_version"),
+          SystemClock.elapsedRealtime(),
+          callbacks > 0 || (active && extras.getBoolean("used", false)) || sdkRewrites > 0);
       edit.putInt(
           "sdk_routes", Math.max(p.getInt("sdk_routes", 0), extras.getInt("sdk_routes", 0)));
       edit.putLong("sdk_rewrites", p.getLong("sdk_rewrites", 0) + sdkRewrites);
@@ -102,8 +118,9 @@ public final class SessionProvider extends ContentProvider {
     }
     Bundle result = new Bundle();
     result.putBoolean("active", active);
+    result.putBoolean("sdk_only", sdkOnly);
     // Even a signed diagnostic client does not need the previous session's coordinates.
-    if (active || (diagnostic && live)) {
+    if (active || sdkOnly || (diagnostic && live)) {
       Coordinate point = SessionStore.point(getContext());
       result.putDouble("lat", point.latitude());
       result.putDouble("lon", point.longitude());

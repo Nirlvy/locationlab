@@ -13,6 +13,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import dev.nirlvy.locationlab.access.LocationSources;
 import dev.nirlvy.locationlab.core.Coordinate;
+import dev.nirlvy.locationlab.core.LocationMode;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -65,7 +66,8 @@ public final class CurrentLocationFinder {
       }
       boolean rootActive =
           SessionStore.running()
-              && "root".equals(SessionStore.prefs(context).getString("mode", ""));
+              && LocationMode.from(SessionStore.prefs(context).getString("mode", ""))
+                  == LocationMode.ROOT;
       for (String name : LocationSources.system(manager)) {
         // Only GPS is safe from feedback via other recipients during a Root session.
         if (rootActive && !LocationManager.GPS_PROVIDER.equals(name)) continue;

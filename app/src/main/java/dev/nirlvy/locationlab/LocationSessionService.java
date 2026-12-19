@@ -10,6 +10,7 @@ import android.os.*;
 import dev.nirlvy.locationlab.access.AccessChecks;
 import dev.nirlvy.locationlab.access.LocationSources;
 import dev.nirlvy.locationlab.core.Coordinate;
+import dev.nirlvy.locationlab.core.LocationMode;
 import java.util.*;
 
 public final class LocationSessionService extends Service {
@@ -18,7 +19,7 @@ public final class LocationSessionService extends Service {
   private LocationManager manager;
   private MockProviders providers;
   private Coordinate point;
-  private String mode;
+  private LocationMode mode;
   private boolean running;
   private GoogleMockController google;
   private ScreenOffGuard screen;
@@ -58,7 +59,7 @@ public final class LocationSessionService extends Service {
       new Runnable() {
         public void run() {
           if (!running) return;
-          long next = SystemClock.uptimeMillis() + ("mock".equals(mode) ? 500 : 1000);
+          long next = SystemClock.uptimeMillis() + mode.intervalMillis();
           try {
             long now = SystemClock.elapsedRealtime();
             if (trial != null && trial.expired(now)) {
@@ -69,7 +70,7 @@ public final class LocationSessionService extends Service {
                 LocationSessionService.this, Manifest.permission.ACCESS_FINE_LOCATION))
               throw new IllegalStateException("精确位置授权已撤销，请重新授权");
             if (!manager.isLocationEnabled()) throw new IllegalStateException("系统定位已关闭，模拟已停止");
-            if ("mock".equals(mode)) {
+            if (mode.usesMock) {
               boolean interactive = updateScreen(now);
               if (trial != null) trial.sample(now, interactive, point);
               boolean checkProviders = now >= nextProviderCheck;
@@ -111,16 +112,16 @@ public final class LocationSessionService extends Service {
       Coordinate candidate =
           new Coordinate(
               intent.getDoubleExtra("lat", Double.NaN), intent.getDoubleExtra("lon", Double.NaN));
-      String requestedMode = intent.getStringExtra("mode");
-      if (!"root".equals(requestedMode) && !"mock".equals(requestedMode))
-        throw new IllegalArgumentException("未知模式");
-      if (running && !mode.equals(requestedMode)) throw new IllegalStateException("停止后才能切换模式");
+      LocationMode requestedMode = LocationMode.from(intent.getStringExtra("mode"));
+      if (requestedMode == null) throw new IllegalArgumentException("未知模式");
+      if (running && mode != requestedMode) throw new IllegalStateException("停止后才能切换模式");
       if (!manager.isLocationEnabled()) throw new IllegalStateException("请先打开系统定位");
       if (!AccessChecks.granted(this, Manifest.permission.ACCESS_FINE_LOCATION))
         throw new SecurityException("请在权限检查中允许精确位置");
       if (!running && providers.needsCleanup())
         throw new IllegalStateException("上次模拟尚未清理，请恢复模拟位置授权后点停止");
       int seconds = intent.getIntExtra("test_seconds", 0);
+      if (seconds != 0 && !requestedMode.usesMock) throw new IllegalArgumentException("限时测试需要系统模拟");
       boolean timed = trial != null || seconds != 0;
       NotificationManager nm = getSystemService(NotificationManager.class);
       nm.createNotificationChannel(
@@ -150,7 +151,7 @@ public final class LocationSessionService extends Service {
         startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
       else startForeground(1, n);
       point = candidate;
-      if (!running && "mock".equals(requestedMode)) {
+      if (!running && requestedMode.usesMock) {
         beginFrame();
         providers.start(LocationSources.system(manager));
         startScreenGuard();

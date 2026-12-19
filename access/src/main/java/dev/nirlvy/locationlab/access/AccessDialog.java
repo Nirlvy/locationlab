@@ -75,11 +75,11 @@ public final class AccessDialog {
         () -> AccessChecks.open(activity, new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)));
     if (controller) {
       row(
-          "模拟位置应用 · 无 Root 模式必需",
+          "模拟位置应用 · 无 Root 和 Root 兼容必需",
           () -> {
             boolean selected = AccessChecks.mockAllowed(activity);
             return (selected ? "已选择定点" : "未选择定点")
-                + (mockMode.get() ? " · 在开发者选项选择“模拟位置信息应用”" : " · 当前 Root 模式无需此授权；残留模拟资源清理时需要");
+                + (mockMode.get() ? " · 用于持续输出系统模拟位置" : " · 仅 Root 模块无需此授权，清理残留模拟通道时需要");
           },
           "选择模拟位置应用",
           () -> AccessChecks.mockAppSettings(activity));
@@ -115,7 +115,7 @@ public final class AccessDialog {
                 AccessChecks.open(
                     activity, new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
     row(
-        controller && mockMode.get() ? "模拟通道与会话" : "模块与会话诊断",
+        controller ? "定位通道与模块诊断" : "模块与会话诊断",
         moduleInfo,
         controller ? "打开接收端" : "打开定点",
         openTarget);
@@ -128,7 +128,7 @@ public final class AccessDialog {
                 ? "系统和 Google 模拟均保留模拟标记。独立 SDK 可能使用自己的网络定位或缓存，建议用接收端逐项核对。"
                 : "Root 模式使用 LSPosed / Vector。系统定位通常只需勾选系统框架并重启，独立 SDK 的应用内适配需要额外勾选相应应用，再重开该应用。"
             : "isMock=false 只表示该字段为"
-                  + " false；确认替换效果还需要模块报告与坐标一致。普通读取在离开界面时结束。限时后台验证从前台手动开启，跟随本次测试停止，无需始终允许定位。");
+                + " false；确认替换效果还需要模块报告与坐标一致。普通读取在离开界面时结束。限时后台验证从前台手动开启，跟随本次测试停止，无需始终允许定位。");
     note.setPadding(0, padding / 2, 0, padding / 2);
     content.addView(note);
     dialog =

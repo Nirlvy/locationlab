@@ -16,9 +16,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** App-scoped Android Location callbacks and objects; optional local source isolation. */
 public final class LocationHook implements IXposedHookLoadPackage {
-  private record Snapshot(boolean active, double lat, double lon, long beat, boolean isolate) {}
+  private record Snapshot(
+      boolean active, double lat, double lon, long beat, boolean isolate, boolean sdkOnly) {}
 
-  private static volatile Snapshot snapshot = new Snapshot(false, 0, 0, 0, false);
+  private static final Snapshot OFF = new Snapshot(false, 0, 0, 0, false, false);
+  private static volatile Snapshot snapshot = OFF;
   private static final AtomicBoolean used = new AtomicBoolean();
   private static final AtomicBoolean started = new AtomicBoolean();
   private static final AtomicInteger callbacks = new AtomicInteger();
@@ -31,7 +33,7 @@ public final class LocationHook implements IXposedHookLoadPackage {
 
   static Coordinate selectedPoint() {
     Snapshot s = snapshot;
-    return Lease.alive(s.active, s.beat, SystemClock.elapsedRealtime(), 3500)
+    return Lease.alive(s.active || s.sdkOnly, s.beat, SystemClock.elapsedRealtime(), 3500)
         ? new Coordinate(s.lat, s.lon)
         : null;
   }
@@ -44,6 +46,7 @@ public final class LocationHook implements IXposedHookLoadPackage {
   private static void readSession(Context app, String packageName) {
     try {
       Bundle extras = new Bundle();
+      extras.putBoolean("supports_sdk_only", true);
       extras.putBoolean("used", used.getAndSet(false));
       extras.putString("module_version", dev.nirlvy.locationlab.BuildConfig.VERSION_NAME);
       extras.putInt("callbacks", callbacks.getAndSet(0));
@@ -55,15 +58,16 @@ public final class LocationHook implements IXposedHookLoadPackage {
       Bundle b = app.getContentResolver().call(SessionProvider.URI, "read", null, extras);
       snapshot =
           b == null || !"all".equals(b.getString("scope"))
-              ? new Snapshot(false, 0, 0, 0, false)
+              ? OFF
               : new Snapshot(
                   b.getBoolean("active"),
                   b.getDouble("lat"),
                   b.getDouble("lon"),
                   b.getLong("beat"),
-                  b.getBoolean("source_isolation", false));
+                  b.getBoolean("source_isolation", false),
+                  b.getBoolean("sdk_only", false));
     } catch (Exception e) {
-      snapshot = new Snapshot(false, 0, 0, 0, false);
+      snapshot = OFF;
     }
   }
 

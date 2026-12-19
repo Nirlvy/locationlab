@@ -10,6 +10,7 @@ import dev.nirlvy.locationlab.access.LocationSources;
 import dev.nirlvy.locationlab.core.CallbackCheck;
 import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.DeliveryCheck;
+import dev.nirlvy.locationlab.core.LocationMode;
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
 import java.util.concurrent.ExecutorService;
@@ -131,7 +132,7 @@ public final class TimedProbeService extends Service {
       return;
     }
     if (info == null
-        || !"mock".equals(info.getString("mode"))
+        || !LocationMode.hasMockOutput(info.getString("mode"))
         || !checks.confirm(
             now,
             info.getBoolean("session_active"),

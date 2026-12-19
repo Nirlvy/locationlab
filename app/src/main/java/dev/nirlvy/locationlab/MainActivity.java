@@ -23,7 +23,7 @@ public final class MainActivity extends Activity {
   private String placeName = "地图选点", placeAddress = "";
   private TextView placeTitle, placeDetail;
   private UiKit ui;
-  private String mode = "mock";
+  private LocationMode mode = LocationMode.MOCK;
   private FrameLayout mapHost;
   private TextView coordinates, status, mapNotice, permissionSummary, targetSummary;
   private AccessDialog accessDialog;
@@ -96,11 +96,10 @@ public final class MainActivity extends Activity {
     placeName = config().getString("candidate_name", "地图选点");
     placeAddress = config().getString("candidate_address", "");
     mode =
-        SessionStore.running()
-            ? SessionStore.prefs(this).getString("mode", "root")
-            : config().getString("mode", "mock");
+        LocationMode.preference(
+            (SessionStore.running() ? SessionStore.prefs(this) : config()).getString("mode", ""));
     accessDialog =
-        new AccessDialog(this, true, () -> "mock".equals(mode), this::moduleInfo, this::openTarget);
+        new AccessDialog(this, true, () -> mode.usesMock, this::moduleInfo, this::openTarget);
     buildHome();
     createMap(saved);
     creating = false;
@@ -494,10 +493,10 @@ public final class MainActivity extends Activity {
       return;
     }
     var p = SessionStore.prefs(this);
-    if ((SessionStore.running() && "mock".equals(p.getString("mode", "root")))
+    if ((SessionStore.running() && LocationMode.preference(p.getString("mode", "")).usesMock)
         || !p.getStringSet("owned", Set.of()).isEmpty()
         || GoogleMockController.get(this).needsCleanup()) {
-      toast("请先停止无 Root 模拟并完成清理，再获取当前位置");
+      toast("请先停止系统模拟并完成清理，再获取当前位置");
       return;
     }
     var permissions = AccessChecks.read(this);
@@ -571,22 +570,24 @@ public final class MainActivity extends Activity {
   private void renderStatus() {
     if (creating) return;
     var access = AccessChecks.read(this);
-    boolean ready = access.ready("mock".equals(mode));
+    boolean ready = access.ready(mode.usesMock);
     permissionSummary.setText(
         ready
             ? "权限已就绪  ·  检查权限与运行状态  ›"
-            : "需要设置  ·  " + AccessChecks.summary(access, "mock".equals(mode)) + "  ›");
+            : "需要设置  ·  " + AccessChecks.summary(access, mode.usesMock) + "  ›");
     permissionSummary.setTextColor(ready ? muted : accent);
-    compatibility.setVisibility("mock".equals(mode) ? View.VISIBLE : View.GONE);
+    compatibility.setVisibility(mode.usesMock ? View.VISIBLE : View.GONE);
     accessDialog.refresh();
-    targetSummary.setVisibility("root".equals(mode) ? View.VISIBLE : View.GONE);
+    targetSummary.setVisibility(mode.usesModule ? View.VISIBLE : View.GONE);
     var p = SessionStore.prefs(this);
     long now = SystemClock.elapsedRealtime();
     boolean systemConnected = Lease.alive(true, p.getLong("system_seen", 0), now, 4000);
     int routes = p.getInt("system_routes", 0);
-    targetSummary.setText(
-        systemConnected ? "系统框架已连接 · " + routes + "/3 类接口 · 查看范围 ›" : "系统框架未连接 · 查看作用范围 ›");
     boolean active = SessionStore.active(this);
+    targetSummary.setText(
+        mode == LocationMode.ROOT_COMPAT
+            ? "系统模拟优先 · 查看应用模块连接 ›"
+            : systemConnected ? "系统框架已连接 · " + routes + "/3 类接口 · 查看范围 ›" : "系统框架未连接 · 查看作用范围 ›");
     boolean stalled = !active && SessionStore.running();
     boolean googlePending = GoogleMockController.get(this).needsCleanup();
     boolean systemPending = !p.getStringSet("owned", Set.of()).isEmpty();
@@ -608,10 +609,18 @@ public final class MainActivity extends Activity {
     String position = format(candidate) + "  " + datum.label + " ▾";
     coordinates.setText(position);
     coordinates.setContentDescription("切换坐标系，当前为" + datum.label + "，经度、纬度 " + format(candidate));
-    modeButton.setText("root".equals(mode) ? "Root 模式 ▾" : "无 Root 模式 ▾");
+    modeButton.setText(
+        switch (mode) {
+          case ROOT -> "仅 Root 模块 ▾";
+          case ROOT_COMPAT -> "Root 兼容 ▾";
+          case MOCK -> "无 Root 模式 ▾";
+        });
     modeButton.setEnabled(!active && !stalled);
     modeButton.setAlpha(modeButton.isEnabled() ? 1f : .65f);
-    start.setText(stalled ? "等待恢复" : active ? (dirty ? "更新定位" : "定位已开启") : "开始定位");
+    start.setText(
+        stalled
+            ? "等待恢复"
+            : active ? (dirty ? "更新定位" : mode == LocationMode.ROOT ? "会话已开启" : "定位已开启") : "开始定位");
     start.setEnabled(!stalled && (!active || dirty));
     start.setAlpha(start.isEnabled() ? 1f : .6f);
     stop.setEnabled(active || stalled || systemPending || googlePending);
@@ -620,7 +629,7 @@ public final class MainActivity extends Activity {
     if (stalled) message = "定位更新中断，请检查后台运行权限，或点停止后重试";
     else if (exampleTest) message = "临时测试点 · " + CompatibilityDialog.EXAMPLE_NAME + " · 首页选点保留";
     else if (active && dirty) message = "新位置待应用 · 运行中：" + format(SessionStore.point(this));
-    else if (active && "root".equals(mode)) {
+    else if (active && mode == LocationMode.ROOT) {
       long used = p.getLong("hook_used", 0), seen = p.getLong("hook_seen", 0);
       if (systemConnected && p.getLong("system_replacements", 0) > 0)
         message = "系统已处理 " + p.getLong("system_replacements", 0) + " 个位置 · 请核对接收结果";
@@ -629,7 +638,7 @@ public final class MainActivity extends Activity {
       else if (Lease.alive(true, used, now, 4000)) message = "应用模块已报告读取坐标";
       else if (systemConnected && routes > 0) message = "系统框架已连接 · 等待定位请求";
       else if (Lease.alive(true, seen, now, 4000)) message = "应用模块已连接 · 等待取位";
-      else message = systemConnected ? "系统未接入定位接口，请查看诊断" : "等待模块连接 · 请检查框架作用域";
+      else message = systemConnected ? "系统未接入定位接口，请查看诊断" : "未收到模块报告 · 可停止后选「Root 兼容」";
     } else if (active) {
       String warning = p.getString("provider_warning", "");
       message =
@@ -642,6 +651,8 @@ public final class MainActivity extends Activity {
           !p.getString("error", "").isBlank()
               ? p.getString("error", "")
               : systemPending ? "模拟通道待清理，请保留模拟位置授权并点停止" : GoogleMockController.get(this).status();
+    } else if (mode == LocationMode.ROOT && p.getString("error", "").isBlank()) {
+      message = "只处理已有定位请求。需要持续输出可选「Root 兼容」";
     } else
       message = p.getString("error", "").isBlank() ? "拖动地图或搜索地点，准备好后开始" : p.getString("error", "");
     if (SessionStore.trial != null)
@@ -650,14 +661,15 @@ public final class MainActivity extends Activity {
   }
 
   private void chooseMode() {
+    LocationMode[] options = {LocationMode.MOCK, LocationMode.ROOT_COMPAT, LocationMode.ROOT};
     ui.dialog()
         .setTitle("定位模式")
         .setSingleChoiceItems(
-            new String[] {"Root：LSPosed / Vector 模块", "无 Root：系统模拟位置"},
-            "root".equals(mode) ? 0 : 1,
+            new String[] {"无 Root · 系统模拟", "Root 兼容 · 系统模拟 + SDK 适配", "仅 Root 模块 · 不启动系统模拟"},
+            Arrays.asList(options).indexOf(mode),
             (d, i) -> {
-              mode = i == 0 ? "root" : "mock";
-              config().edit().putString("mode", mode).apply();
+              mode = options[i];
+              config().edit().putString("mode", mode.id).apply();
               renderStatus();
               d.dismiss();
             })
@@ -757,14 +769,14 @@ public final class MainActivity extends Activity {
 
   private void startLocation(int seconds, Coordinate output, boolean useExample) {
     cancelCurrentLocation();
-    if (AccessChecks.resolveMissingForStart(this, "mock".equals(mode))) return;
+    if (AccessChecks.resolveMissingForStart(this, mode.usesMock)) return;
     try {
       startForegroundService(
           new Intent(this, LocationSessionService.class)
               .setAction(LocationSessionService.APPLY)
               .putExtra("lat", output.latitude())
               .putExtra("lon", output.longitude())
-              .putExtra("mode", mode)
+              .putExtra("mode", mode.id)
               .putExtra("test_seconds", seconds)
               .putExtra("test_example", useExample)
               .putExtra("source_isolation", config().getBoolean("source_isolation", true)));
@@ -793,48 +805,72 @@ public final class MainActivity extends Activity {
       toast("精确位置尚未允许，可在权限检查中继续处理");
   }
 
+  private String clientInfo() {
+    if (!SessionStore.active(this)) return "开始定位后，打开目标应用，再回这里查看模块报告。";
+    var clients = SessionStore.clients.snapshot();
+    if (clients.isEmpty()) return "本次尚未收到应用模块报告。";
+    long now = SystemClock.elapsedRealtime();
+    StringBuilder detail = new StringBuilder("本次收到模块报告的应用");
+    for (var client : clients) {
+      detail.append("\n").append(client.pkg()).append(" · ").append(client.version());
+      detail.append(
+          switch (client.state(now)) {
+            case USED -> " · 已报告取位";
+            case CONNECTED -> " · 已连接";
+            default -> " · 最近无报告";
+          });
+      if (!BuildConfig.VERSION_NAME.equals(client.version())) detail.append("（版本不同，请重开应用）");
+    }
+    return detail.toString();
+  }
+
   private String moduleInfo() {
     var p = SessionStore.prefs(this);
-    if ("mock".equals(mode)) {
+    if (mode.usesMock) {
       boolean active = SessionStore.active(this);
       String channels = String.join(" / ", new TreeSet<>(p.getStringSet("owned", Set.of())));
       String warning = p.getString("provider_warning", "");
       long gap = SessionStore.longestGap();
-      return (active ? "系统模拟 · " + channels : "系统模拟未运行")
-          + (active && !warning.isBlank() ? "\n" + warning : "")
+      String summary =
+          (active ? "系统模拟 · " + channels : "系统模拟未运行")
+              + (active && !warning.isBlank() ? "\n" + warning : "")
+              + "\n"
+              + GoogleMockController.get(this).status()
+              + (active && !SessionStore.screenStatus.isEmpty()
+                  ? "\n" + SessionStore.screenStatus
+                  : "")
+              + (active && gap > 0
+                  ? String.format(Locale.ROOT, "\n本次最长更新间隔 %.1f 秒", gap / 1000.0)
+                  : "")
+              + (active && gap > 3500 ? "\n更新出现中断，请查看定点的后台运行权限。" : "");
+      if (mode == LocationMode.MOCK) return summary;
+      return summary
+          + "\n\nRoot 兼容 · 系统模拟保留原始标记。即使模块未连接，系统仍会持续输出。"
+          + "\n应用模块只参与已支持的高德 SDK 适配。QQ 预览请点右下角准星刷新。"
           + "\n"
-          + GoogleMockController.get(this).status()
-          + (active && !SessionStore.screenStatus.isEmpty() ? "\n" + SessionStore.screenStatus : "")
-          + (active && gap > 0 ? String.format(Locale.ROOT, "\n本次最长更新间隔 %.1f 秒", gap / 1000.0) : "")
-          + (active && gap > 3500 ? "\n更新出现中断，请查看定点的后台运行权限。" : "");
+          + clientInfo()
+          + (active ? "\n高德 SDK 回调 / 缓存适配：" + p.getLong("sdk_rewrites", 0) + " 次" : "");
     }
     boolean connected =
         Lease.alive(true, p.getLong("system_seen", 0), SystemClock.elapsedRealtime(), 4000);
-    return "系统定位 · 勾选系统框架并重启后，同一用户下的普通应用通常无需逐个勾选。"
-        + "\n应用内适配 · 需要该应用加入作用域并重新打开。"
-        + "\n系统模块："
-        + (connected
-            ? p.getString("system_version", "未知")
-                + " · 接入 "
-                + p.getInt("system_routes", 0)
-                + "/3 类接口"
-            : "未连接；在框架勾选“系统框架”并重启手机")
+    String framework =
+        "仅 Root 模块 · 等待系统或应用原有的定位请求。应用勾选后还需打开并发起定位。"
+            + "\n系统模块："
+            + (connected
+                ? p.getString("system_version", "未知")
+                    + " · 接入 "
+                    + p.getInt("system_routes", 0)
+                    + "/3 类接口"
+                : "未收到系统框架报告")
+            + "\n"
+            + clientInfo();
+    if (!SessionStore.active(this)) return framework;
+    return framework
         + "\n本次系统位置处理："
         + p.getLong("system_replacements", 0)
         + (p.getString("system_error", "").isBlank()
             ? ""
             : "\n系统适配异常：" + p.getString("system_error", ""))
-        + "\n应用增强：本次连接 "
-        + p.getStringSet("hook_clients", Set.of()).size()
-        + " 个应用\n"
-        + AccessChecks.moduleText(
-            ModuleState.from(
-                SessionStore.active(this),
-                p.getLong("hook_seen", 0),
-                p.getLong("hook_used", 0),
-                SystemClock.elapsedRealtime()))
-        + "\n运行中模块："
-        + p.getString("hook_version", "未连接")
         + "\n本次回调替换："
         + p.getLong("hook_callbacks", 0)
         + " · 位置对象更新："
@@ -889,15 +925,16 @@ public final class MainActivity extends Activity {
         .setMessage(
             "默认显示和输入国内常用的 GCJ-02，经度在前，纬度在后。点坐标行可切换百度 BD-09 或 WGS84。切换不会移动地图或修改正在输出的位置。中国大陆以外请使用"
                 + " WGS84。坐标转换存在误差。\n\n"
-                + "无 Root 模式需选择定点为模拟位置应用。找不到入口时，可在权限检查页查看 ADB"
+                + "无 Root 和 Root 兼容都需选择定点为模拟位置应用。找不到入口时，可在权限检查页查看 ADB"
                 + " 方法。系统保留模拟标记，部分应用可能不采用。可在「兼容性测试」调整熄屏保活、查看最近一次测试统计。\n\n"
                 + "免 Key 地图由 OpenFreeMap 提供，数据来自 OpenStreetMap /"
                 + " OpenMapTiles；加载地图会向服务方请求当前浏览区域。\n\n"
                 + "多源搜索查询系统、Photon、城镇地名和已配置密钥的高德、百度、腾讯地图。密钥在本机加密保存。点搜索后才提交关键词和指定城市，不附加手机定位。\n\n"
                 + "分享地点到定点只预填内容。点击解析高德短链会向高德请求地点信息。\n\n"
                 + "收藏和最近选择均保存在本机。收藏夹可直接获取当前位置，清空最近选择会保留收藏。\n\n"
-                + "Root 模式需在 LSPosed / Vector 启用定点。系统定位勾选系统框架并重启，独立 SDK 的应用内适配需另勾选相应应用。\n\n"
-                + "本应用不上传模拟坐标日志；Root 运行期间，同一用户的普通应用可读取所选测试坐标。停止后外部读取不返回历史坐标，且不会自动恢复运行。")
+                + "仅 Root 模块需要在 LSPosed / Vector 启用定点。系统定位勾选系统框架并重启，应用内适配需要勾选相应应用。Root"
+                + " 兼容保留系统模拟，模块只参与支持的高德 SDK 适配。\n\n"
+                + "本应用不上传模拟坐标日志。启用模块时，同一用户的普通应用可读取所选测试坐标。停止后外部读取不返回历史坐标，且不会自动恢复运行。")
         .setNeutralButton(
             "地图数据来源",
             (d, w) -> {

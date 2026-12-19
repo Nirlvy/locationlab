@@ -15,6 +15,7 @@ import dev.nirlvy.locationlab.access.UiKit;
 import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.CoordinateSystem;
 import dev.nirlvy.locationlab.core.Lease;
+import dev.nirlvy.locationlab.core.LocationMode;
 import dev.nirlvy.locationlab.core.ModuleState;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
@@ -123,7 +124,7 @@ public final class ProbeActivity extends Activity {
 
   private boolean trialAvailable(long now) {
     return sessionLive(now)
-        && "mock".equals(diagnosis.getString("mode"))
+        && LocationMode.hasMockOutput(diagnosis.getString("mode"))
         && diagnosis.getLong("trial_deadline") > now;
   }
 
@@ -304,12 +305,14 @@ public final class ProbeActivity extends Activity {
     if (diagnosis == null) return diagnosisError;
     long now = SystemClock.elapsedRealtime();
     boolean active = sessionLive(now);
-    boolean root = "root".equals(diagnosis.getString("mode"));
+    LocationMode mode = LocationMode.from(diagnosis.getString("mode"));
     if (!active)
       return diagnosis.getBoolean("session_active") || diagnosis.getBoolean("session_stalled")
           ? "主程序更新已中断，请检查后台运行权限"
           : "主 App 当前没有正在运行的定位会话";
     boolean systemConnected = Lease.alive(true, diagnosis.getLong("system_seen"), now, 4000);
+    if (mode == null) return "无法识别主程序定位模式，请检查两端版本";
+    boolean root = mode == LocationMode.ROOT;
     String state =
         root && systemConnected
             ? "系统模块已连接 · "
@@ -321,7 +324,9 @@ public final class ProbeActivity extends Activity {
                 ? AccessChecks.moduleText(
                     ModuleState.from(
                         true, diagnosis.getLong("hook_seen"), diagnosis.getLong("hook_used"), now))
-                : "主 App 正在输出无 Root 模拟位置";
+                : mode == LocationMode.ROOT_COMPAT
+                    ? "Root 兼容 · 正在输出系统模拟位置"
+                    : "主 App 正在输出无 Root 模拟位置";
     if (!root && !diagnosis.getString("provider_warning", "").isBlank())
       state += "\n" + diagnosis.getString("provider_warning");
     if (diagnosis.getLong("longest_gap") > 3500) state += "\n更新曾中断，请检查定点的后台运行权限";

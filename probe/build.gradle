@@ -5,7 +5,7 @@ android {
     compileSdk 37
     buildToolsVersion '36.0.0'
     defaultConfig {
-        applicationId 'dev.nirlvy.locationlab.probe'; minSdk 28; targetSdk 37; versionCode 6; versionName '0.2.1'
+        applicationId 'dev.nirlvy.locationlab.probe'; minSdk 28; targetSdk 37; versionCode 7; versionName '0.2.2'
         manifestPlaceholders = [appLabel: '定点接收端']
     }
     buildTypes {

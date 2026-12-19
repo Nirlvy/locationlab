@@ -52,7 +52,7 @@ final class CompatibilityDialog {
     hold.setOnCheckedChangeListener(
         (v, enabled) -> config.edit().putBoolean(ScreenOffGuard.OPTION, enabled).apply());
     column.addView(hold);
-    column.addView(note("仅在无 Root 模拟期间保持 CPU 运行，可能增加耗电。亮屏或停止时自动释放。"));
+    column.addView(note("仅在系统模拟期间保持 CPU 运行，可能增加耗电。亮屏或停止时自动释放。"));
 
     CheckBox example = new CheckBox(activity);
     example.setText(activity.getString(R.string.compatibility_example_point, EXAMPLE_NAME));
@@ -108,7 +108,8 @@ final class CompatibilityDialog {
     result.setLineSpacing(ui.dp(4), 1);
     result.setTextIsSelectable(true);
     column.addView(result);
-    TextView help = note("每秒回读各系统通道。带模拟标记、数据在 3.5 秒内且距离目标不超过 1 米，计为一致。熄屏时长按手机交互状态统计。地图最终显示的地点还需单独核对。");
+    TextView help =
+        note("每秒回读各系统通道。带模拟标记、数据在 3.5 秒内且距离目标不超过 1 米，计为一致。熄屏时长按手机交互状态统计。地图最终显示的地点还需单独核对。");
     column.addView(help);
 
     Runnable refresh =

@@ -5,6 +5,8 @@ import android.content.SharedPreferences;
 import android.os.SystemClock;
 import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.DeliveryCheck;
+import dev.nirlvy.locationlab.core.LocationMode;
+import dev.nirlvy.locationlab.core.ModuleClients;
 import dev.nirlvy.locationlab.core.SessionLatch;
 
 public final class SessionStore {
@@ -14,6 +16,7 @@ public final class SessionStore {
   // Main-thread state is shared only by the local service and its UI.
   static boolean homeVisible, trialUsesExample;
   static volatile DeliveryCheck trial;
+  static volatile ModuleClients clients = new ModuleClients();
   static String screenStatus = "";
 
   // Service, controller and ContentProvider share one process. Persisting two heartbeats
@@ -54,9 +57,10 @@ public final class SessionStore {
         Double.longBitsToDouble(p.getLong("lon", Double.doubleToLongBits(121.487))));
   }
 
-  public static void update(Context c, Coordinate point, String mode, boolean isolate) {
+  public static void update(Context c, Coordinate point, LocationMode mode, boolean isolate) {
     if (!running()) {
       longestGap = 0;
+      clients = new ModuleClients();
       prefs(c)
           .edit()
           .putLong("hook_seen", 0)
@@ -68,7 +72,7 @@ public final class SessionStore {
           .putLong("hook_radio_reads", 0)
           .putLong("hook_raw_events", 0)
           .putInt("hook_source_routes", 0)
-          .putStringSet("hook_clients", java.util.Set.of())
+          .remove("hook_clients")
           .putStringSet("hook_isolated_clients", java.util.Set.of())
           .putInt("sdk_routes", 0)
           .putLong("sdk_rewrites", 0)
@@ -88,11 +92,11 @@ public final class SessionStore {
         .edit()
         .putLong("lat", Double.doubleToLongBits(point.latitude()))
         .putLong("lon", Double.doubleToLongBits(point.longitude()))
-        .putString("mode", mode)
+        .putString("mode", mode.id)
         .putLong("applied", SystemClock.elapsedRealtime())
         .remove("target")
         .putString("scope", "all")
-        .putBoolean("source_isolation", isolate && "root".equals(mode))
+        .putBoolean("source_isolation", isolate && mode == LocationMode.ROOT)
         .putBoolean("active", true)
         .remove("beat")
         .putString("error", "")
@@ -103,6 +107,7 @@ public final class SessionStore {
 
   public static void stop(Context c, String error) {
     latch.stop();
+    clients = new ModuleClients();
     beat = 0;
     prefs(c)
         .edit()
