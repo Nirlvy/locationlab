@@ -65,8 +65,8 @@ final class SystemLocationHook {
                   for (Object fix : fixes) if (fix instanceof Location l) apply(l, s);
                   p.args[0] = copy;
                   replacements.addAndGet(fixes.size());
-                  } catch (Throwable failure) {
-                    error = failure.getClass().getSimpleName();
+                } catch (Throwable failure) {
+                  error = failure.getClass().getSimpleName();
                   /* An OEM mismatch leaves the original delivery intact. */
                 }
               }
@@ -95,8 +95,8 @@ final class SystemLocationHook {
                   p.setResult(permitted);
                   replacements.incrementAndGet();
                 }
-                } catch (Throwable failure) {
-                  error = failure.getClass().getSimpleName();
+              } catch (Throwable failure) {
+                error = failure.getClass().getSimpleName();
               }
             }
           });
@@ -108,12 +108,15 @@ final class SystemLocationHook {
   private static void hook(ClassLoader loader, String name, String method, XC_MethodHook callback) {
     try {
       Class<?> type = XposedHelpers.findClass(name, loader);
+      boolean installed = false;
       for (Method candidate : type.getDeclaredMethods()) {
         if (candidate.getName().equals(method)) {
           XposedBridge.hookMethod(candidate, callback);
-          routes++;
+          installed = true;
         }
       }
+      // Overloads of the same entry point are one delivery route.
+      if (installed) routes++;
     } catch (Throwable e) {
       XposedBridge.log("DingDian: unavailable system route " + name + "." + method);
     }
@@ -153,7 +156,7 @@ final class SystemLocationHook {
           public void run() {
             try {
               Bundle report = new Bundle();
-              report.putString("module_version", "0.1.6");
+              report.putString("module_version", dev.nirlvy.locationlab.BuildConfig.VERSION_NAME);
               report.putInt("system_routes", routes);
               report.putInt("system_replacements", replacements.getAndSet(0));
               report.putString("system_error", error);

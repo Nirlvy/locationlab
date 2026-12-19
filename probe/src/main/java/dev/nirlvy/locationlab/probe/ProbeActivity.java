@@ -1,8 +1,8 @@
 package dev.nirlvy.locationlab.probe;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
-import android.graphics.Color;
 import android.location.*;
 import android.net.Uri;
 import android.os.*;
@@ -10,23 +10,29 @@ import android.view.*;
 import android.widget.*;
 import dev.nirlvy.locationlab.access.AccessChecks;
 import dev.nirlvy.locationlab.access.AccessDialog;
+import dev.nirlvy.locationlab.access.LocationSources;
+import dev.nirlvy.locationlab.access.UiKit;
+import dev.nirlvy.locationlab.core.Coordinate;
+import dev.nirlvy.locationlab.core.CoordinateSystem;
 import dev.nirlvy.locationlab.core.Lease;
 import dev.nirlvy.locationlab.core.ModuleState;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public final class ProbeActivity extends Activity implements LocationListener {
+public final class ProbeActivity extends Activity {
   private static final String CONTROLLER = "dev.nirlvy.locationlab";
   private TextView output, permissions, session, readStatus, providerSummary;
   private final Map<String, Location> latest = new LinkedHashMap<>();
   private final Map<String, Integer> counts = new LinkedHashMap<>();
-  private LocationManager manager;
+  private Button timed, manual, stopManual;
+  private TextView trialReport;
+  private ProbeStream stream;
   private AccessDialog accessDialog;
   private boolean reading, resumed, diagnosing;
-  private int received;
-  private long sampleReceived;
-  private double sampleLat, sampleLon;
+  private int received, rendered;
+  private UiKit ui;
+  private final Set<String> channels = new LinkedHashSet<>();
   private final StringBuilder log = new StringBuilder();
   private final Handler handler = new Handler(Looper.getMainLooper());
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -36,11 +42,11 @@ public final class ProbeActivity extends Activity implements LocationListener {
       new Runnable() {
         public void run() {
           if (!resumed) return;
-          renderChecks();
           if (reading && !AccessChecks.read(ProbeActivity.this).ready(false))
             stopReading("权限或系统定位已改变，读取已停止；处理后请重新开始");
-          diagnose();
-          handler.postDelayed(this, 1000);
+          if (diagnosing) renderChecks();
+          else diagnose();
+          handler.postDelayed(this, 1200);
         }
       };
 
@@ -49,18 +55,13 @@ public final class ProbeActivity extends Activity implements LocationListener {
   }
 
   private TextView label(String value, int size) {
-    TextView v = new TextView(this);
-    v.setText(value);
-    v.setTextSize(size);
-    v.setTextColor(Color.rgb(32, 43, 42));
+    TextView v = ui.text(value, size);
     v.setPadding(0, dp(5), 0, dp(5));
     return v;
   }
 
   private Button button(String label, Runnable action) {
-    Button b = new Button(this);
-    b.setText(label);
-    b.setAllCaps(false);
+    Button b = ui.button(label);
     b.setOnClickListener(v -> action.run());
     return b;
   }
@@ -68,20 +69,15 @@ public final class ProbeActivity extends Activity implements LocationListener {
   @Override
   public void onCreate(Bundle b) {
     super.onCreate(b);
-    manager = getSystemService(LocationManager.class);
+    ui = new UiKit(this);
     accessDialog =
         new AccessDialog(this, false, () -> false, this::diagnosticText, this::openController);
     LinearLayout root = new LinearLayout(this);
     root.setOrientation(LinearLayout.VERTICAL);
-    root.setBackgroundColor(Color.rgb(247, 250, 248));
-    root.setOnApplyWindowInsetsListener(
-        (v, i) -> {
-          var edges =
-              i.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-          v.setPadding(
-              dp(18) + edges.left, dp(8) + edges.top, dp(18) + edges.right, dp(8) + edges.bottom);
-          return i;
-        });
+    FrameLayout window = new FrameLayout(this);
+    window.setBackgroundColor(ui.background);
+    window.addView(root, new FrameLayout.LayoutParams(-1, -1));
+    root.setPadding(dp(18), dp(8), dp(18), dp(8));
     root.addView(label("定位接收端", 22));
     ScrollView scroll = new ScrollView(this);
     LinearLayout content = new LinearLayout(this);
@@ -93,79 +89,185 @@ public final class ProbeActivity extends Activity implements LocationListener {
     content.addView(button("权限与运行检查", () -> accessDialog.show()));
     session = label("", 13);
     content.addView(session);
-    content.addView(label("isMock=false 不能单独证明替换成功，请同时核对模块状态与坐标。", 12));
+    TextView tip = label("mock 为系统标记。passive 仅旁听其他来源的更新。", 12);
+    tip.setTextColor(ui.muted);
+    content.addView(tip);
     LinearLayout actions = new LinearLayout(this);
-    actions.addView(button("读取定位", this::read), new LinearLayout.LayoutParams(0, -2, 1));
-    actions.addView(
-        button("停止读取", () -> stopReading("已停止读取")), new LinearLayout.LayoutParams(0, -2, 1));
+    Button read = button("读取定位", this::read);
+    manual = read;
+    read.setBackground(ui.ripple(ui.accent, 16));
+    read.setTextColor(ui.dark ? ui.background : android.graphics.Color.WHITE);
+    var readParams = new LinearLayout.LayoutParams(0, dp(48), 1);
+    readParams.rightMargin = dp(8);
+    actions.addView(read, readParams);
+    stopManual = button("停止读取", () -> stopReading("已停止读取"));
+    actions.addView(stopManual, new LinearLayout.LayoutParams(0, -2, 1));
     content.addView(actions);
+    timed = button("限时后台验证", this::toggleTrial);
+    timed.setVisibility(View.GONE);
+    content.addView(timed);
+    trialReport = label("", 12);
+    trialReport.setTextIsSelectable(true);
+    trialReport.setVisibility(View.GONE);
+    content.addView(trialReport);
     readStatus = label("尚未开始读取", 13);
     content.addView(readStatus);
     providerSummary = label("", 13);
     content.addView(providerSummary);
-    output = label("点击读取后显示 GPS / Network / 系统 Fused 实时回调。\n\n包名：" + getPackageName(), 14);
+    output = label("点击读取后检查 GPS、网络、系统融合、被动定位和 Google 融合定位。\n\n包名：" + getPackageName(), 13);
     output.setTextIsSelectable(true);
     content.addView(output);
-    setContentView(root);
-    root.requestApplyInsets();
+    setContentView(window);
+    ui.window(this, window, false);
+  }
+
+  private boolean trialAvailable(long now) {
+    return sessionLive(now)
+        && "mock".equals(diagnosis.getString("mode"))
+        && diagnosis.getLong("trial_deadline") > now;
+  }
+
+  private void toggleTrial() {
+    Intent service = new Intent(this, TimedProbeService.class);
+    if (TimedProbeService.active()) {
+      stopService(service);
+      return;
+    }
+    if (!trialAvailable(SystemClock.elapsedRealtime())) return;
+    if (!AccessChecks.read(this).ready(false)) {
+      accessDialog.show();
+      return;
+    }
+    if (reading) stopReading("已切换到后台验证");
+    try {
+      startForegroundService(
+          service
+              .putExtra("trial_deadline", diagnosis.getLong("trial_deadline"))
+              .putExtra("applied", diagnosis.getLong("applied")));
+    } catch (RuntimeException failure) {
+      Toast.makeText(this, "无法启动验证，请检查定位权限和测试剩余时间", Toast.LENGTH_LONG).show();
+    }
   }
 
   private void read() {
+    if (TimedProbeService.active()) return;
     if (!AccessChecks.read(this).ready(false)) {
       accessDialog.show();
       return;
     }
     stopReading("");
-    received = 0;
-    sampleReceived = 0;
+    received = rendered = 0;
+    channels.clear();
     log.setLength(0);
     latest.clear();
     counts.clear();
     output.setText("等待实时定位回调…");
-    try {
-      List<String> subscribed = new ArrayList<>();
-      for (String provider :
-          List.of(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.FUSED_PROVIDER)) {
-        if (manager.getAllProviders().contains(provider) && manager.isProviderEnabled(provider)) {
-          manager.requestLocationUpdates(provider, 1000, 0, this);
-          subscribed.add(provider);
-        }
-      }
-      reading = !subscribed.isEmpty();
-      readStatus.setText(
-          reading
-              ? "正在读取 " + String.join(" / ", subscribed)
-              : "没有已启用的系统定位提供者，请检查系统定位设置");
-    } catch (SecurityException e) {
-      stopReading("定位授权已改变，请在权限检查中重新允许精确位置");
-    } catch (RuntimeException e) {
-      stopReading("读取失败：" + e.getMessage());
-    }
+    reading = true;
+    stream =
+        new ProbeStream(
+            this,
+            this::receive,
+            () -> {
+              reading = stream.canReceive();
+              channels.clear();
+              channels.addAll(stream.channels);
+              readStatus.setText(stream.status());
+            });
+    stream.start();
     renderChecks();
   }
 
   private void stopReading(String message) {
     reading = false;
-    try {
-      manager.removeUpdates(this);
-    } catch (RuntimeException ignored) {
+    renderLog();
+    if (stream != null) {
+      stream.close();
+      if (!stream.cleanupWarning.isEmpty()) message = stream.cleanupWarning;
+      stream = null;
     }
     readStatus.setText(message);
   }
 
+  private boolean sessionLive(long now) {
+    return diagnosis != null
+        && diagnosis.getBoolean("session_active")
+        && Lease.alive(true, diagnosis.getLong("beat"), now, 3500);
+  }
+
+  private CoordinateSystem displaySystem() {
+    return CoordinateSystem.selected(
+        diagnosis == null ? "" : diagnosis.getString("coordinate_system"));
+  }
+
+  private String comparison(Location fix, long now) {
+    if (!reading || !sessionLive(now)) return "";
+    long applied = diagnosis.getLong("applied", diagnosis.getLong("started"));
+    long time = fix.getElapsedRealtimeNanos() / 1000000;
+    if (time < applied || !Lease.alive(true, time, now, 5000)) return "等待新数据";
+    float[] distance = new float[1];
+    Location.distanceBetween(
+        diagnosis.getDouble("lat"),
+        diagnosis.getDouble("lon"),
+        fix.getLatitude(),
+        fix.getLongitude(),
+        distance);
+    return distance[0] <= 1 ? "坐标一致" : "坐标不一致";
+  }
+
   private void renderChecks() {
-    permissions.setText("接收端权限：" + AccessChecks.summary(AccessChecks.read(this), false));
+    permissions.setText(
+        getString(R.string.read_permissions, AccessChecks.summary(AccessChecks.read(this), false)));
     session.setText(diagnosticText());
     StringBuilder summary = new StringBuilder();
-    for (var entry : latest.entrySet()) {
-      Location fix = entry.getValue();
+    long now = SystemClock.elapsedRealtime();
+    boolean background = TimedProbeService.active();
+    boolean available = trialAvailable(now);
+    timed.setVisibility(background || available ? View.VISIBLE : View.GONE);
+    timed.setText(background ? "停止后台验证" : "限时后台验证");
+    manual.setEnabled(!background);
+    stopManual.setEnabled(!background);
+    readStatus.setVisibility(background ? View.GONE : View.VISIBLE);
+    providerSummary.setVisibility(background ? View.GONE : View.VISIBLE);
+    output.setVisibility(background ? View.GONE : View.VISIBLE);
+    String report = TimedProbeService.report(this);
+    boolean showReport = !report.isEmpty() && !reading;
+    trialReport.setVisibility(showReport ? View.VISIBLE : View.GONE);
+    if (showReport)
+      trialReport.setText(
+          getString(R.string.verification_summary, background ? "验证中" : "上次验证", report));
+    for (String name : channels) {
+      Location fix = latest.get(name);
+      if (fix == null) {
+        summary.append(name).append(" · 等待回调\n");
+        continue;
+      }
       double age = (SystemClock.elapsedRealtimeNanos() - fix.getElapsedRealtimeNanos()) / 1e9;
-      summary.append(String.format(Locale.ROOT,
-          "%s · %d 次 · %.6f, %.6f · mock=%s · 数据年龄 %.1fs\n",
-          entry.getKey(), counts.get(entry.getKey()), fix.getLatitude(), fix.getLongitude(), fix.isMock(), age));
+      summary.append(
+          String.format(
+              Locale.ROOT,
+              "%s · %d 次 · %.1f 秒前%s\n%s · mock=%s\n",
+              name,
+              counts.get(name),
+              age,
+              reading && sessionLive(now) ? " · " + comparison(fix, now) : "",
+              displaySystem().format(new Coordinate(fix.getLatitude(), fix.getLongitude())),
+              LocationSources.mock(fix)));
     }
     providerSummary.setText(summary.toString());
+    renderLog();
     accessDialog.refresh();
+  }
+
+  private void renderLog() {
+    if (rendered == received) return;
+    rendered = received;
+    output.setText(log.toString());
+  }
+
+  static Bundle sessionInfo(Context context) {
+    return context
+        .getContentResolver()
+        .call(Uri.parse("content://" + CONTROLLER + ".session"), "diagnose", null, null);
   }
 
   private void diagnose() {
@@ -176,10 +278,7 @@ public final class ProbeActivity extends Activity implements LocationListener {
           Bundle result = null;
           String error = "";
           try {
-            result =
-                getContentResolver()
-                    .call(
-                        Uri.parse("content://" + CONTROLLER + ".session"), "diagnose", null, null);
+            result = sessionInfo(this);
             if (result == null) error = "主 App 未返回会话诊断";
           } catch (SecurityException e) {
             error = "诊断访问被拒绝，请安装与定点配套且签名相同的接收端";
@@ -204,37 +303,36 @@ public final class ProbeActivity extends Activity implements LocationListener {
   private String diagnosticText() {
     if (diagnosis == null) return diagnosisError;
     long now = SystemClock.elapsedRealtime();
-    boolean active =
-        diagnosis.getBoolean("session_active")
-            && Lease.alive(true, diagnosis.getLong("beat"), now, 3500);
+    boolean active = sessionLive(now);
     boolean root = "root".equals(diagnosis.getString("mode"));
-    if (!active) return "主 App 当前没有正在运行的定位会话";
+    if (!active)
+      return diagnosis.getBoolean("session_active") || diagnosis.getBoolean("session_stalled")
+          ? "主程序更新已中断，请检查后台运行权限"
+          : "主 App 当前没有正在运行的定位会话";
     boolean systemConnected = Lease.alive(true, diagnosis.getLong("system_seen"), now, 4000);
     String state =
         root && systemConnected
-            ? "系统全局模块已连接 · 替换 " + diagnosis.getLong("system_replacements") + " 次"
+            ? "系统模块已连接 · "
+                + diagnosis.getInt("system_routes")
+                + "/3 类接口 · 处理 "
+                + diagnosis.getLong("system_replacements")
+                + " 个位置"
             : root
                 ? AccessChecks.moduleText(
                     ModuleState.from(
                         true, diagnosis.getLong("hook_seen"), diagnosis.getLong("hook_used"), now))
                 : "主 App 正在输出无 Root 模拟位置";
-    String comparison;
-    if (!reading
-        || sampleReceived < diagnosis.getLong("started")
-        || !Lease.alive(true, sampleReceived, now, 5000)) comparison = "等待本次会话的新定位回调";
-    else {
-      boolean matches =
-          Math.abs(sampleLat - diagnosis.getDouble("lat")) < .00001
-              && Math.abs(sampleLon - diagnosis.getDouble("lon")) < .00001;
-      comparison = matches ? "最近接收坐标与目标一致（约 1 米容差）" : "最近接收坐标与目标不一致";
-    }
-    return String.format(
-        Locale.ROOT,
-        "%s\n目标 %.6f, %.6f\n%s",
-        state,
-        diagnosis.getDouble("lat"),
-        diagnosis.getDouble("lon"),
-        comparison);
+    if (!root && !diagnosis.getString("provider_warning", "").isBlank())
+      state += "\n" + diagnosis.getString("provider_warning");
+    if (diagnosis.getLong("longest_gap") > 3500) state += "\n更新曾中断，请检查定点的后台运行权限";
+    Coordinate point = new Coordinate(diagnosis.getDouble("lat"), diagnosis.getDouble("lon"));
+    CoordinateSystem display = displaySystem();
+    return state
+        + "\n目标 "
+        + display.label
+        + " · "
+        + display.format(point)
+        + "\n按原始坐标核对，误差 ≤ 1 米为一致";
   }
 
   private void openController() {
@@ -247,36 +345,37 @@ public final class ProbeActivity extends Activity implements LocationListener {
     }
   }
 
-  @Override
-  public void onLocationChanged(Location l) {
+  private void receive(String channel, Location l) {
     if (!reading) return;
+    if (!Double.isFinite(l.getLatitude())
+        || !Double.isFinite(l.getLongitude())
+        || Math.abs(l.getLatitude()) > 90
+        || Math.abs(l.getLongitude()) > 180) return;
     received++;
-    latest.put(l.getProvider(), new Location(l));
-    counts.merge(l.getProvider(), 1, Integer::sum);
-    sampleLat = l.getLatitude();
-    sampleLon = l.getLongitude();
-    sampleReceived = SystemClock.elapsedRealtime();
+    latest.put(channel, new Location(l));
+    counts.merge(channel, 1, Integer::sum);
     String row =
         String.format(
             Locale.ROOT,
-            "#%d %s\n纬度 %.6f / 经度 %.6f\n精度 %.1fm / isMock=%s\n数据时间 %tT / 接收时间 %tT\n\n",
+            "#%d %s · 原始 WGS84\n经度 %.6f / 纬度 %.6f\n精度 %.1fm / isMock=%s\n数据时间 %tT / 接收时间 %tT\n\n",
             received,
-            l.getProvider(),
-            sampleLat,
-            sampleLon,
+            channel,
+            l.getLongitude(),
+            l.getLatitude(),
             l.getAccuracy(),
-            l.isMock(),
+            LocationSources.mock(l),
             l.getTime(),
             System.currentTimeMillis());
     log.insert(0, row);
     if (log.length() > 5000) log.setLength(5000);
-    output.setText(log.toString());
-    renderChecks();
+    // Count every delivery. Refresh the UI on the diagnostic timer instead of
+    // reformatting all channels and querying permissions on every callback.
   }
 
   @Override
   protected void onResume() {
     super.onResume();
+    AccessChecks.refreshGrants(this);
     resumed = true;
     handler.post(refresh);
   }
@@ -290,12 +389,13 @@ public final class ProbeActivity extends Activity implements LocationListener {
 
   @Override
   protected void onStop() {
-    if (reading) stopReading("已暂停；返回后点击读取定位继续");
+    if (reading) stopReading("已暂停，返回后点击读取定位继续");
     super.onStop();
   }
 
   @Override
   protected void onDestroy() {
+    if (reading) stopReading("");
     accessDialog.close();
     worker.shutdownNow();
     handler.removeCallbacksAndMessages(null);
@@ -305,6 +405,7 @@ public final class ProbeActivity extends Activity implements LocationListener {
   @Override
   public void onRequestPermissionsResult(int c, String[] p, int[] r) {
     super.onRequestPermissionsResult(c, p, r);
+    AccessChecks.recordResult(this, p, r);
     renderChecks();
     if (c == AccessChecks.LOCATION_REQUEST && !AccessChecks.read(this).precise())
       Toast.makeText(this, "精确位置尚未允许，请在检查页处理", Toast.LENGTH_LONG).show();

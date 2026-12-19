@@ -1,0 +1,393 @@
+package dev.nirlvy.locationlab;
+
+import static org.junit.Assert.*;
+import static org.robolectric.Shadows.shadowOf;
+
+import android.app.*;
+import android.content.*;
+import android.os.Looper;
+import android.view.*;
+import android.widget.*;
+import dev.nirlvy.locationlab.core.*;
+import java.util.function.Predicate;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import org.robolectric.*;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowAlertDialog;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(
+    sdk = {28, 35},
+    qualifiers = "zh-rCN-w360dp-h740dp")
+public class SearchScreenTest {
+  static final String PLACE =
+      "https://wb.amap.com/?p=B000A87E1F,40.023595,116.314179,西门,信息路48号,110000";
+  static final String SHORT = "https://surl.amap.com/2xt7NCXR1q110";
+
+  private static View find(View v, Predicate<View> match) {
+    if (match.test(v)) return v;
+    if (v instanceof ViewGroup g)
+      for (int i = 0; i < g.getChildCount(); i++) {
+        View child = find(g.getChildAt(i), match);
+        if (child != null) return child;
+      }
+    return null;
+  }
+
+  private static View label(Window window, String text) {
+    View found =
+        find(
+            window.getDecorView(), v -> v instanceof TextView t && text.contentEquals(t.getText()));
+    assertNotNull(text, found);
+    return found;
+  }
+
+  private static EditText field(Window window) {
+    var input = (EditText) find(window.getDecorView(), v -> v instanceof EditText);
+    assertNotNull(input);
+    return input;
+  }
+
+  private static void idle() {
+    shadowOf(Looper.getMainLooper()).idle();
+  }
+
+  private static AlertDialog dialog() {
+    idle();
+    var d = ShadowAlertDialog.getLatestAlertDialog();
+    assertNotNull(d);
+    assertTrue(d.isShowing());
+    return d;
+  }
+
+  private static void choose(String name) {
+    ListView list = dialog().getListView();
+    for (int i = 0; i < list.getCount(); i++) {
+      if (list.getItemAtPosition(i).toString().startsWith(name)) {
+        assertTrue(list.performItemClick(list.getChildAt(i), i, list.getItemIdAtPosition(i)));
+        idle();
+        return;
+      }
+    }
+    fail("Missing " + name);
+  }
+
+  @Test
+  public void existingHomeAcceptsRepeatedSharesButIgnoresLauncherAndUnrelatedContent() throws Exception {
+    // Only the attached activity is needed to dispatch intents. MapLibre is native on the phone.
+    try (var ctrl = Robolectric.buildActivity(MainActivity.class)) {
+      var activity = ctrl.get();
+      var target = shadowOf(activity);
+      assertEquals(
+          android.content.pm.ActivityInfo.LAUNCH_SINGLE_TOP,
+          activity.getPackageManager().getActivityInfo(activity.getComponentName(), 0).launchMode);
+      ctrl.newIntent(new Intent(Intent.ACTION_MAIN));
+      ctrl.newIntent(new Intent(Intent.ACTION_SEND).setType("image/png"));
+      ctrl.newIntent(
+          new Intent(Intent.ACTION_SEND)
+              .setType("text/plain")
+              .addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+              .putExtra(Intent.EXTRA_TEXT, PLACE));
+      assertNull(target.getNextStartedActivity());
+      for (String text : java.util.List.of(PLACE, "上海市普陀区环球港")) {
+        ctrl.newIntent(
+            new Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, text));
+        var intent = target.getNextStartedActivity();
+        assertNotNull(intent);
+        assertEquals(PlaceSearchActivity.class.getName(), intent.getComponent().getClassName());
+        assertEquals(text, intent.getStringExtra(PlaceSearchActivity.SHARED_TEXT));
+        assertFalse(intent.getBooleanExtra(PlaceSearchActivity.OPEN_FAVORITES, true));
+        assertNull(target.getNextStartedActivity());
+      }
+      ctrl.newIntent(new Intent(Intent.ACTION_SEND).setType("text/plain")
+          .putExtra(Intent.EXTRA_TEXT, "a".repeat(MapLinks.MAX_INPUT + 1)));
+      assertNull(target.getNextStartedActivity());
+      assertNull(target.getNextStartedService());
+    }
+  }
+
+  @Test
+  public void shareNeedsExplicitParsingAndSelection() {
+    var intent = new Intent().putExtra(PlaceSearchActivity.SHARED_TEXT, "高德地图：" + PLACE + " 查看详情");
+    try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class, intent).setup()) {
+      var activity = ctrl.get();
+      var window = activity.getWindow();
+      assertEquals(PLACE, field(window).getText().toString());
+      label(window, "匹配的收藏");
+      assertNull(shadowOf(activity).getResultIntent());
+      label(window, "解析").performClick();
+      label(window, "找到 1 个地点");
+      assertNotNull(
+          find(
+              window.getDecorView(),
+              v ->
+                  v instanceof TextView t
+                      && t.getText().toString().contains("116.314179, 40.023595")));
+      assertNull(shadowOf(activity).getResultIntent());
+      ((View) label(window, "西门").getParent().getParent()).performClick();
+      var result = shadowOf(activity).getResultIntent();
+      assertEquals(Activity.RESULT_OK, shadowOf(activity).getResultCode());
+      assertEquals("西门", result.getStringExtra("name"));
+      assertEquals("信息路48号", result.getStringExtra("address"));
+      assertEquals(
+          "116.314179, 40.023595",
+          CoordinateSystem.GCJ02.format(
+              new Coordinate(result.getDoubleExtra("lat", 0), result.getDoubleExtra("lon", 0))));
+    }
+  }
+
+  @Test
+  public void clipboardIsOnlyImportedByButtonAndRejectedLinksStayLocal() {
+    var clip = RuntimeEnvironment.getApplication().getSystemService(ClipboardManager.class);
+    clip.setPrimaryClip(ClipData.newPlainText("高德", "高德地图 " + SHORT + "，点击查看"));
+    try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class).setup()) {
+      var window = ctrl.get().getWindow();
+      assertEquals("", field(window).getText().toString());
+      label(window, "粘贴导入").performClick();
+      assertEquals(SHORT, field(window).getText().toString());
+      label(window, "点解析向高德查询分享地点，核对后再选用");
+      assertNull(
+          find(
+              window.getDecorView(),
+              v -> v instanceof TextView t && "外部地图搜".contentEquals(t.getText())));
+      assertNull(shadowOf(ctrl.get()).getNextStartedActivity());
+      field(window).setText("https://j.map.baidu.com/test");
+      label(window, "解析").performClick();
+      label(window, "百度短链通常只有地点编号，请粘贴百度经纬度或标注链接");
+      field(window).setText("环球港");
+      label(window, "搜索");
+      label(window, "匹配的收藏");
+    }
+  }
+
+  @Test
+  public void singleSearchKeepsCityThroughRecreationAndKeyEditingCanBeCancelled() {
+    try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class).setup()) {
+      var regions = ctrl.get().getResources().getStringArray(R.array.search_regions);
+      assertEquals(337, regions.length);
+      var places = PlaceTerms.regions(java.util.Arrays.asList(regions));
+      assertEquals("环球港", PlaceTerms.of("上海市普陀区环球港", "", places).keyword());
+      assertEquals("深圳湾科技生态园", PlaceTerms.of("广东省深圳市南山区深圳湾科技生态园", "", places).keyword());
+      var window = ctrl.get().getWindow();
+      label(window, "多源搜索");
+      label(window, "管理密钥").performClick();
+      assertEquals(3, dialog().getListView().getCount());
+      choose("腾讯地点");
+      var key = dialog();
+      var input = field(key.getWindow());
+      assertFalse(input.isSaveEnabled());
+      input.setText("bad");
+      key.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+      assertNotNull(input.getError());
+      key.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+      idle();
+      label(window, "多源搜索");
+      label(window, "全国 ▾").performClick();
+      var city = dialog();
+      field(city.getWindow()).setText("上海市");
+      city.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+      idle();
+      label(window, "上海 ▾");
+      field(window).setText("环球港");
+      ctrl.recreate();
+      window = ctrl.get().getWindow();
+      label(window, "多源搜索");
+      label(window, "上海 ▾");
+      assertEquals("环球港", field(window).getText().toString());
+    }
+  }
+
+  @Test
+  public void upgradingFromASingleSourceCannotRedirectSearchOrEraseStoredKeys() {
+    var prefs =
+        RuntimeEnvironment.getApplication().getSharedPreferences("config", Context.MODE_PRIVATE);
+    prefs
+        .edit()
+        .putString("search_source", "AMAP")
+        .putString("amap_web_secret", "existing")
+        .putString("tencent_web_secret", "other")
+        .commit();
+    try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class).setup()) {
+      var w = ctrl.get().getWindow();
+      label(w, "多源搜索");
+      assertFalse(prefs.contains("search_source"));
+      for (String obsolete : java.util.List.of("高德 POI ▾", "免 Key 搜索 ▾", "多源搜索 ▾", "外部地图搜", "搜索来源"))
+        assertNull(
+            find(
+                w.getDecorView(),
+                v -> v instanceof TextView t && obsolete.contentEquals(t.getText())));
+      label(w, "管理密钥").performClick();
+      choose("高德 POI");
+      var key = dialog();
+      assertEquals("", field(key.getWindow()).getText().toString());
+      key.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+      idle();
+      assertFalse(prefs.contains("amap_web_secret"));
+      assertEquals("other", prefs.getString("tencent_web_secret", ""));
+      label(w, "多源搜索");
+      assertNull(shadowOf(ctrl.get()).getNextStartedActivity());
+    }
+  }
+
+  @Test
+  public void importedPointCanBeSavedBeforeSelection() {
+    try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class).setup()) {
+      var window = ctrl.get().getWindow();
+      field(window).setText(PLACE);
+      label(window, "解析").performClick();
+      label(window, "☆").performClick();
+      var save = dialog();
+      field(save.getWindow()).setText("学校西门");
+      save.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+      idle();
+      label(window, "★");
+      ctrl.recreate();
+      window = ctrl.get().getWindow();
+      label(window, "★");
+      field(window).setText("学校");
+      label(window, "学校西门");
+      assertNull(shadowOf(ctrl.get()).getResultIntent());
+    }
+  }
+
+  private static void awaitPlace(Window window, String name) throws InterruptedException {
+    long end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+    while (System.nanoTime() < end) {
+      shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100));
+      if (find(
+              window.getDecorView(),
+              v ->
+                  v instanceof TextView t
+                      && !(v instanceof EditText)
+                      && name.contentEquals(t.getText()))
+          != null) return;
+      if (find(
+                  window.getDecorView(),
+                  v -> v instanceof TextView t && "搜索结果".contentEquals(t.getText()))
+              != null
+          && find(
+                  window.getDecorView(),
+                  v -> v instanceof ProgressBar && v.getVisibility() == View.VISIBLE)
+              == null) break;
+      Thread.sleep(100);
+    }
+    var details = new StringBuilder();
+    find(
+        window.getDecorView(),
+        v -> {
+          if (v instanceof TextView t) details.append(t.getText()).append(" / ");
+          return false;
+        });
+    fail("Missing " + name + " in " + details);
+  }
+
+  // Optional network check uses public landmarks only, with no configured keys or location.
+  @Test
+  @Config(sdk = 35)
+  public void livePublicSearchAndImport() throws Exception {
+    Assume.assumeTrue(Boolean.getBoolean("publicSearchSample"));
+    try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class).setup()) {
+      var window = ctrl.get().getWindow();
+      label(window, "多源搜索");
+      field(window).setText("上海市普陀区环球港");
+      label(window, "搜索").performClick();
+      awaitPlace(window, "环球港购物中心");
+      assertNull(shadowOf(ctrl.get()).getNextStartedActivity());
+      label(window, "全国 ▾").performClick();
+      var city = dialog();
+      field(city.getWindow()).setText("嘉兴");
+      city.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+      idle();
+      field(window).setText("乌镇");
+      label(window, "搜索").performClick();
+      awaitPlace(window, "乌镇");
+      var first = label(window, "浙江 · 嘉兴市");
+      awaitPlace(window, "乌镇镇");
+      assertSame(first, label(window, "浙江 · 嘉兴市"));
+      field(window).setText(SHORT);
+      label(window, "解析").performClick();
+      awaitPlace(window, "北京体育大学(西门)");
+      assertNull(shadowOf(ctrl.get()).getResultIntent());
+    }
+  }
+
+  @Test
+  public void temporaryExampleOnlyAffectsExplicitlySelectedTestAndPreservesCandidate() {
+    try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class).setup()) {
+      var activity = ctrl.get();
+      var prefs = activity.getSharedPreferences("config", Context.MODE_PRIVATE);
+      var chosen = new Coordinate(31.237, 121.487);
+      prefs
+          .edit()
+          .putLong("candidate_lat", Double.doubleToLongBits(chosen.latitude()))
+          .putLong("candidate_lon", Double.doubleToLongBits(chosen.longitude()))
+          .commit();
+      var before = prefs.getAll();
+      var screen =
+          new CompatibilityDialog(activity, new dev.nirlvy.locationlab.access.UiKit(activity));
+      var points = new java.util.ArrayList<Coordinate>();
+      var durations = new java.util.ArrayList<Integer>();
+      var exampleChoices = new java.util.ArrayList<Boolean>();
+      CompatibilityDialog.StartTest run =
+          (seconds, point, example) -> {
+            exampleChoices.add(example);
+            points.add(point);
+            durations.add(seconds);
+          };
+      for (boolean useExample : new boolean[] {true, false}) {
+        screen.show(prefs, chosen, run, () -> {}, () -> {});
+        Window panel = dialog().getWindow();
+        var sample = (CheckBox) label(panel, "临时测试点 · 北京体育大学西门");
+        assertFalse(sample.isChecked());
+        if (useExample) sample.performClick();
+        label(panel, useExample ? "测试 3 分钟" : "测试 1 分钟").performClick();
+        idle();
+      }
+      assertEquals(java.util.List.of(true, false), exampleChoices);
+      assertEquals(java.util.List.of(180, 60), durations);
+      assertEquals("116.314179, 40.023595", CoordinateSystem.GCJ02.format(points.get(0)));
+      assertEquals(chosen, points.get(1));
+      assertEquals(before, prefs.getAll());
+    }
+  }
+
+  @Test
+  public void manualSelectionAtExampleCoordinatesIsStillAnOrdinaryTest() {
+    try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class).setup()) {
+      var activity = ctrl.get();
+      var screen =
+          new CompatibilityDialog(activity, new dev.nirlvy.locationlab.access.UiKit(activity));
+      var flags = new java.util.ArrayList<Boolean>();
+      screen.show(
+          activity.getSharedPreferences("config", Context.MODE_PRIVATE),
+          CompatibilityDialog.EXAMPLE,
+          (seconds, point, example) -> {
+            assertEquals(CompatibilityDialog.EXAMPLE, point);
+            flags.add(example);
+          },
+          () -> {},
+          () -> {});
+      label(dialog().getWindow(), "测试 1 分钟").performClick();
+      idle();
+      assertEquals(java.util.List.of(false), flags);
+    }
+  }
+
+  @Test
+  public void favoritesDoNotShowOnlineSearchControls() {
+    var intent = new Intent().putExtra(PlaceSearchActivity.OPEN_FAVORITES, true);
+    try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class, intent).setup()) {
+      var activity = ctrl.get();
+      var window = activity.getWindow();
+      assertNull(
+          find(
+              window.getDecorView(),
+              v -> v instanceof TextView t && "外部地图搜".contentEquals(t.getText())));
+      label(window, "＋ 收藏当前位置").performClick();
+      assertEquals(PlaceSearchActivity.FAVORITE_CURRENT, shadowOf(activity).getResultCode());
+    }
+  }
+}

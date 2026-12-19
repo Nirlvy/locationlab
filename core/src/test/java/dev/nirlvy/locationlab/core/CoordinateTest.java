@@ -58,6 +58,18 @@ public class CoordinateTest {
   }
 
   @Test
+  public void aStalledServiceCanStillBeStoppedWithoutAdvertisingAnOldPosition() {
+    SessionLatch latch = new SessionLatch();
+    assertFalse(latch.owned());
+    latch.start();
+    assertTrue(latch.owned());
+    assertFalse(latch.alive(true, 1000, 4501, 3500));
+    assertTrue(latch.owned());
+    latch.stop();
+    assertFalse(latch.owned());
+  }
+
+  @Test
   public void wrappedMapsNormalizeDateLine() {
     assertEquals(-179, Coordinate.fromMap(0, 181).longitude(), 0);
     assertEquals(179, Coordinate.fromMap(0, -181).longitude(), 0);

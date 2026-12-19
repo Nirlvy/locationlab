@@ -1,6 +1,6 @@
 package dev.nirlvy.locationlab.core;
 
-/** Approximate GCJ-02 adapter. All internal/session coordinates are WGS84. */
+/** Approximate GCJ-02 and BD-09 adapters. All internal/session coordinates are WGS84. */
 public final class Coordinates {
   private Coordinates() {}
 
@@ -31,6 +31,32 @@ public final class Coordinates {
     lat = lat * 180 / ((6378245 * (1 - 0.00669342162296594323)) / (magic * sqrt) * Math.PI);
     lon = lon * 180 / (6378245 / sqrt * Math.cos(rad) * Math.PI);
     return new Coordinate(p.latitude() + lat, p.longitude() + lon);
+  }
+
+  private static final double BD_PHASE = Math.PI * 3000 / 180;
+
+  // BD-09 geographic degrees (BD09LL), not Baidu's projected metre coordinates.
+  private static Coordinate gcjToBaidu(Coordinate gcj) {
+    double x = gcj.longitude(), y = gcj.latitude();
+    double distance = Math.hypot(x, y) + 0.00002 * Math.sin(y * BD_PHASE);
+    double angle = Math.atan2(y, x) + 0.000003 * Math.cos(x * BD_PHASE);
+    return new Coordinate(distance * Math.sin(angle) + 0.006, distance * Math.cos(angle) + 0.0065);
+  }
+
+  static Coordinate toBaidu(Coordinate wgs) {
+    return outside(wgs) ? wgs : gcjToBaidu(toGcj(wgs));
+  }
+
+  static Coordinate baiduToWgs(Coordinate bd) {
+    if (outside(bd)) return bd;
+    Coordinate gcj = new Coordinate(bd.latitude() - 0.006, bd.longitude() - 0.0065);
+    for (int i = 0; i < 6; i++) {
+      Coordinate predicted = gcjToBaidu(gcj);
+      double dy = predicted.latitude() - bd.latitude(), dx = predicted.longitude() - bd.longitude();
+      gcj = new Coordinate(gcj.latitude() - dy, gcj.longitude() - dx);
+      if (Math.abs(dx) + Math.abs(dy) < 1e-9) break;
+    }
+    return toWgs(gcj);
   }
 
   public static Coordinate toWgs(Coordinate gcj) {

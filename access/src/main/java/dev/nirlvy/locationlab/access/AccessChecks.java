@@ -17,7 +17,10 @@ import dev.nirlvy.locationlab.core.ModuleState;
 import java.util.ArrayList;
 
 public final class AccessChecks {
-  public static final int LOCATION_REQUEST = 701, NOTIFICATION_REQUEST = 702;
+  private static final String DENIALS = "access_denials";
+  public static final int LOCATION_REQUEST = 701,
+      NOTIFICATION_REQUEST = 702,
+      MOCK_SETTINGS_REQUEST = 703;
 
   private AccessChecks() {}
 
@@ -28,9 +31,12 @@ public final class AccessChecks {
   public static boolean mockAllowed(Context c) {
     try {
       AppOpsManager ops = c.getSystemService(AppOpsManager.class);
-      int result = Build.VERSION.SDK_INT >= 29
-          ? ops.unsafeCheckOpNoThrow("android:mock_location", android.os.Process.myUid(), c.getPackageName())
-          : ops.checkOpNoThrow("android:mock_location", android.os.Process.myUid(), c.getPackageName());
+      int result =
+          Build.VERSION.SDK_INT >= 29
+              ? ops.unsafeCheckOpNoThrow(
+                  "android:mock_location", android.os.Process.myUid(), c.getPackageName())
+              : ops.checkOpNoThrow(
+                  "android:mock_location", android.os.Process.myUid(), c.getPackageName());
       return result == AppOpsManager.MODE_ALLOWED;
     } catch (RuntimeException e) {
       return false;
@@ -61,8 +67,7 @@ public final class AccessChecks {
   public static boolean needsSettings(Activity a, String permission) {
     return AccessState.needsSettings(
         granted(a, permission),
-        a.getSharedPreferences("access_requests", Context.MODE_PRIVATE)
-            .getBoolean(permission, false),
+        a.getSharedPreferences(DENIALS, Context.MODE_PRIVATE).getBoolean(permission, false),
         a.shouldShowRequestPermissionRationale(permission));
   }
 
@@ -72,7 +77,6 @@ public final class AccessChecks {
       appSettings(a);
       return;
     }
-    markRequested(a, Manifest.permission.ACCESS_FINE_LOCATION);
     a.requestPermissions(
         new String[] {
           Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION
@@ -80,18 +84,28 @@ public final class AccessChecks {
         LOCATION_REQUEST);
   }
 
-  private static void markRequested(Activity a, String permission) {
-    a.getSharedPreferences("access_requests", Context.MODE_PRIVATE)
-        .edit()
-        .putBoolean(permission, true)
-        .apply();
+  // Previous releases stored "ever requested", which cannot distinguish a refusal
+  // from a one-time grant. Only remember explicit denials from completed requests.
+  public static void recordResult(Activity a, String[] permissions, int[] results) {
+    var edit = a.getSharedPreferences(DENIALS, Context.MODE_PRIVATE).edit();
+    for (int i = 0; i < Math.min(permissions.length, results.length); i++) {
+      if (results[i] == PackageManager.PERMISSION_DENIED) edit.putBoolean(permissions[i], true);
+      else edit.remove(permissions[i]);
+    }
+    edit.apply();
+  }
+
+  public static void refreshGrants(Activity a) {
+    var denials = a.getSharedPreferences(DENIALS, Context.MODE_PRIVATE);
+    for (String permission : denials.getAll().keySet()) {
+      if (granted(a, permission)) denials.edit().remove(permission).apply();
+    }
   }
 
   public static void requestNotifications(Activity a) {
     if (Build.VERSION.SDK_INT >= 33
         && !granted(a, Manifest.permission.POST_NOTIFICATIONS)
         && !needsSettings(a, Manifest.permission.POST_NOTIFICATIONS)) {
-      markRequested(a, Manifest.permission.POST_NOTIFICATIONS);
       a.requestPermissions(
           new String[] {Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_REQUEST);
     } else {
@@ -137,7 +151,81 @@ public final class AccessChecks {
     android.os.Bundle args = new android.os.Bundle();
     args.putString(":settings:fragment_args_key", "mock_location_app");
     intent.putExtra(":settings:show_fragment_args", args);
-    open(a, intent);
+    try {
+      a.startActivityForResult(intent, MOCK_SETTINGS_REQUEST);
+    } catch (RuntimeException noDeveloperScreen) {
+      mockHelp(a);
+    }
+  }
+
+  public static void mockHelp(Activity activity) {
+    UiKit ui = new UiKit(activity);
+    var panel = new android.widget.LinearLayout(activity);
+    panel.setOrientation(android.widget.LinearLayout.VERTICAL);
+    panel.setPadding(ui.dp(20), ui.dp(6), ui.dp(20), ui.dp(4));
+    var scroll = new android.widget.ScrollView(activity);
+    scroll.addView(panel);
+    var note =
+        ui.text(
+            "先打开开发者选项，搜索“模拟位置”或“模拟位置信息应用”，选择定点。\n\n"
+                + "若系统没有入口，可在自己的设备上开启 USB 调试，连接并授权可信电脑，在电脑的 ADB 终端执行授权命令，再查询结果。"
+                + "显示 allow 后返回定点，再点开始定位。",
+            14);
+    note.setTextColor(ui.muted);
+    note.setLineSpacing(ui.dp(3), 1);
+    panel.addView(note);
+    int user = android.os.Process.myUid() / 100000;
+    String target = " --user " + user + " " + activity.getPackageName() + " android:mock_location";
+    command(activity, ui, panel, "授权", "adb shell appops set" + target + " allow");
+    command(activity, ui, panel, "查询", "adb shell appops get" + target);
+    command(activity, ui, panel, "停止模拟并清理后撤销", "adb shell appops set" + target + " deny");
+    var hint = ui.text("命令只针对当前用户的定点。厂商或单位策略可能限制 ADB 授权。若命令被拒绝，请先确认设备管理策略。用完可关闭 USB 调试。", 12);
+    hint.setTextColor(ui.muted);
+    hint.setPadding(0, ui.dp(14), 0, 0);
+    panel.addView(hint);
+    ui.dialog()
+        .setTitle("找不到模拟位置入口？")
+        .setView(scroll)
+        .setNegativeButton("关闭", null)
+        .setPositiveButton(
+            "检查授权",
+            (d, w) ->
+                Toast.makeText(
+                        activity,
+                        mockAllowed(activity) ? "已授权，返回后可开始定位" : "系统尚未允许定点模拟位置",
+                        Toast.LENGTH_LONG)
+                    .show())
+        .show();
+  }
+
+  private static void command(
+      Activity activity, UiKit ui, android.widget.LinearLayout panel, String label, String value) {
+    var row = new android.widget.LinearLayout(activity);
+    row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+    var text = ui.text(label, 13);
+    ui.medium(text);
+    row.addView(text, new android.widget.LinearLayout.LayoutParams(0, -2, 1));
+    var copy = ui.button("复制");
+    copy.setTextColor(ui.accent);
+    copy.setTextSize(13);
+    copy.setBackground(ui.ripple(ui.surface, 12));
+    copy.setContentDescription("复制" + label + "命令");
+    copy.setOnClickListener(
+        v -> {
+          activity
+              .getSystemService(android.content.ClipboardManager.class)
+              .setPrimaryClip(android.content.ClipData.newPlainText(label, value));
+          if (Build.VERSION.SDK_INT < 33)
+            Toast.makeText(activity, "命令已复制", Toast.LENGTH_SHORT).show();
+        });
+    row.addView(copy);
+    panel.addView(row);
+    var code = ui.text(value, 12);
+    code.setTextIsSelectable(true);
+    code.setTypeface(android.graphics.Typeface.MONOSPACE);
+    code.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
+    code.setBackground(ui.shape(ui.control, 12));
+    panel.addView(code);
   }
 
   /** Resolve one missing prerequisite per explicit start attempt; never loop on returning. */
@@ -173,7 +261,7 @@ public final class AccessChecks {
   public static String moduleText(ModuleState state) {
     return switch (state) {
       case INACTIVE -> "尚未开始 Root 会话 · 启动后再验证模块";
-      case WAITING -> "尚未收到模块连接 · 在 LSPosed / Vector 启用定点，勾选目标后重新打开目标 App";
+      case WAITING -> "尚未收到应用端报告。使用系统定位时，先检查系统框架是否连接";
       case CONNECTED -> "模块已连接 · 等待目标实际读取位置";
       case USED -> "模块已报告读取替换坐标 · 请同时核对接收端坐标";
     };

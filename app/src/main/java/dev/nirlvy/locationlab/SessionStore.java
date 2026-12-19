@@ -4,10 +4,34 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.SystemClock;
 import dev.nirlvy.locationlab.core.Coordinate;
+import dev.nirlvy.locationlab.core.DeliveryCheck;
 import dev.nirlvy.locationlab.core.SessionLatch;
 
 public final class SessionStore {
   private static final SessionLatch latch = new SessionLatch();
+  private static volatile long beat, longestGap;
+
+  // Main-thread state is shared only by the local service and its UI.
+  static boolean homeVisible, trialUsesExample;
+  static volatile DeliveryCheck trial;
+  static String screenStatus = "";
+
+  // Service, controller and ContentProvider share one process. Persisting two heartbeats
+  // per second creates unnecessary disk I/O and a stale heartbeat cannot survive a restart.
+  public static void pulse() {
+    long now = SystemClock.elapsedRealtime();
+    if (beat > 0) longestGap = Math.max(longestGap, now - beat);
+    beat = now;
+  }
+
+  static long beat() {
+    return beat;
+  }
+
+  static long longestGap() {
+    return longestGap;
+  }
+
   public static final String PACKAGE = "dev.nirlvy.locationlab", PROBE = PACKAGE + ".probe";
 
   public static SharedPreferences prefs(Context c) {
@@ -16,8 +40,11 @@ public final class SessionStore {
 
   public static boolean active(Context c) {
     SharedPreferences p = prefs(c);
-    return latch.alive(
-        p.getBoolean("active", false), p.getLong("beat", 0), SystemClock.elapsedRealtime(), 3500);
+    return latch.alive(p.getBoolean("active", false), beat, SystemClock.elapsedRealtime(), 3500);
+  }
+
+  static boolean running() {
+    return latch.owned();
   }
 
   public static Coordinate point(Context c) {
@@ -28,7 +55,8 @@ public final class SessionStore {
   }
 
   public static void update(Context c, Coordinate point, String mode, boolean isolate) {
-    if (!active(c)) {
+    if (!running()) {
+      longestGap = 0;
       prefs(c)
           .edit()
           .putLong("hook_seen", 0)
@@ -54,31 +82,34 @@ public final class SessionStore {
           .putLong("system_replacements", 0)
           .putLong("system_used", 0)
           .putLong("started", SystemClock.elapsedRealtime())
-          .commit();
+          .apply();
     }
     prefs(c)
         .edit()
         .putLong("lat", Double.doubleToLongBits(point.latitude()))
         .putLong("lon", Double.doubleToLongBits(point.longitude()))
         .putString("mode", mode)
+        .putLong("applied", SystemClock.elapsedRealtime())
         .remove("target")
         .putString("scope", "all")
         .putBoolean("source_isolation", isolate && "root".equals(mode))
         .putBoolean("active", true)
-        .putLong("beat", SystemClock.elapsedRealtime())
+        .remove("beat")
         .putString("error", "")
-        .commit();
+        .apply();
+    pulse();
     latch.start();
   }
 
   public static void stop(Context c, String error) {
     latch.stop();
+    beat = 0;
     prefs(c)
         .edit()
         .putBoolean("active", false)
         .putStringSet("hook_isolated_clients", java.util.Set.of())
-        .putLong("beat", 0)
+        .remove("beat")
         .putString("error", error)
-        .commit();
+        .apply();
   }
 }

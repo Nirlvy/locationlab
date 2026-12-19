@@ -45,7 +45,7 @@ public final class LocationHook implements IXposedHookLoadPackage {
     try {
       Bundle extras = new Bundle();
       extras.putBoolean("used", used.getAndSet(false));
-      extras.putString("module_version", "0.1.8");
+      extras.putString("module_version", dev.nirlvy.locationlab.BuildConfig.VERSION_NAME);
       extras.putInt("callbacks", callbacks.getAndSet(0));
       extras.putInt("objects", objects.getAndSet(0));
       extras.putInt("radio_reads", SourceIsolation.takeRadioReads());

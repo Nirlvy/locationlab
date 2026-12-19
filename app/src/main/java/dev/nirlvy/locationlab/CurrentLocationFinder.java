@@ -2,20 +2,21 @@ package dev.nirlvy.locationlab;
 
 import android.content.Context;
 import android.location.Location;
+import android.location.LocationListener;
 import android.location.LocationManager;
 import android.location.LocationRequest;
-import android.location.LocationListener;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import dev.nirlvy.locationlab.access.LocationSources;
 import dev.nirlvy.locationlab.core.Coordinate;
 import java.util.ArrayList;
 import java.util.List;
 
-/** One foreground fix, shared by both map renderers. Cancels all providers after completion. */
+/** Read one fresh foreground fix and release every subscription after completion. */
 public final class CurrentLocationFinder {
   public interface Callback {
     void onLocation(Coordinate point, float accuracy);
@@ -31,7 +32,14 @@ public final class CurrentLocationFinder {
   private Callback callback;
   private int generation, remaining;
   private boolean running, sawMock;
-  private final Runnable timeout = () -> fail("获取当前位置超时，请到信号较好的位置重试");
+  private Coordinate best;
+  private float bestAccuracy;
+  private final Runnable acceptBest = this::finishBest;
+  private final Runnable timeout =
+      () -> {
+        if (best != null) finishBest();
+        else fail(sawMock ? "系统仍返回模拟位置，请停止模拟后重新获取" : "获取当前位置超时，请到信号较好的位置重试");
+      };
 
   public CurrentLocationFinder(Context context) {
     this.context = context.getApplicationContext();
@@ -47,6 +55,7 @@ public final class CurrentLocationFinder {
     this.callback = callback;
     running = true;
     sawMock = false;
+    best = null;
     int token = generation;
     List<String> providers = new ArrayList<>();
     try {
@@ -54,14 +63,17 @@ public final class CurrentLocationFinder {
         fail("系统定位已关闭，请打开定位后重试");
         return;
       }
-      for (String name : List.of(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
-        // Global mode excludes this controller; prefer raw system GPS to avoid an external
-        // network provider feeding back coordinates that it obtained for its own app identity.
-        if (SessionStore.active(context)
-            && "root".equals(SessionStore.prefs(context).getString("mode", ""))
-            && LocationManager.NETWORK_PROVIDER.equals(name)) continue;
-        if (manager.getAllProviders().contains(name) && manager.isProviderEnabled(name))
-          providers.add(name);
+      boolean rootActive =
+          SessionStore.running()
+              && "root".equals(SessionStore.prefs(context).getString("mode", ""));
+      for (String name : LocationSources.system(manager)) {
+        // Only GPS is safe from feedback via other recipients during a Root session.
+        if (rootActive && !LocationManager.GPS_PROVIDER.equals(name)) continue;
+        try {
+          if (manager.isProviderEnabled(name)) providers.add(name);
+        } catch (IllegalArgumentException absent) {
+          // A device may lack a network or satellite provider.
+        }
       }
       remaining = providers.size();
       if (remaining == 0) {
@@ -72,21 +84,26 @@ public final class CurrentLocationFinder {
       if (Build.VERSION.SDK_INT < 31) {
         for (String provider : providers) {
           if (!running) break;
-          LocationListener listener = new LocationListener() {
-            private boolean delivered;
-            public void onLocationChanged(Location location) {
-              if (delivered) return;
-              delivered = true;
-              receive(token, location);
-            }
-            public void onProviderDisabled(String name) {
-              if (delivered) return;
-              delivered = true;
-              receive(token, null);
-            }
-            public void onProviderEnabled(String name) {}
-            public void onStatusChanged(String name, int status, Bundle extras) {}
-          };
+          LocationListener listener =
+              new LocationListener() {
+                private boolean delivered;
+
+                public void onLocationChanged(Location location) {
+                  if (delivered) return;
+                  delivered = true;
+                  receive(token, location);
+                }
+
+                public void onProviderDisabled(String name) {
+                  if (delivered) return;
+                  delivered = true;
+                  receive(token, null);
+                }
+
+                public void onProviderEnabled(String name) {}
+
+                public void onStatusChanged(String name, int status, Bundle extras) {}
+              };
           listeners.add(listener);
           try {
             manager.requestLocationUpdates(provider, 1000L, 0f, listener, Looper.getMainLooper());
@@ -132,7 +149,7 @@ public final class CurrentLocationFinder {
     if (!running || token != generation) return;
     remaining--;
     if (location != null) {
-      boolean mock = Build.VERSION.SDK_INT >= 31 ? location.isMock() : location.isFromMockProvider();
+      boolean mock = LocationSources.mock(location);
       sawMock |= mock;
       long age = SystemClock.elapsedRealtimeNanos() - location.getElapsedRealtimeNanos();
       if (!mock
@@ -147,15 +164,24 @@ public final class CurrentLocationFinder {
           point = new Coordinate(location.getLatitude(), location.getLongitude());
         } catch (IllegalArgumentException ignored) {
         }
-        if (point != null) {
-          Callback result = callback;
-          cancel();
-          result.onLocation(point, location.getAccuracy());
-          return;
+        if (point != null && (best == null || location.getAccuracy() < bestAccuracy)) {
+          if (best == null) handler.postDelayed(acceptBest, 2500);
+          best = point;
+          bestAccuracy = location.getAccuracy();
         }
       }
     }
-    if (remaining <= 0) fail(sawMock ? "系统仍返回模拟位置，请停止模拟后重新获取" : "未取得新鲜有效的位置，请到信号较好的位置重试");
+    if (best != null && (remaining <= 0 || bestAccuracy <= 25)) finishBest();
+    else if (remaining <= 0) fail(sawMock ? "系统仍返回模拟位置，请停止模拟后重新获取" : "未取得新鲜有效的位置，请到信号较好的位置重试");
+  }
+
+  private void finishBest() {
+    if (!running || best == null) return;
+    Callback result = callback;
+    Coordinate point = best;
+    float accuracy = bestAccuracy;
+    cancel();
+    result.onLocation(point, accuracy);
   }
 
   private void fail(String message) {
@@ -170,6 +196,8 @@ public final class CurrentLocationFinder {
     generation++;
     callback = null;
     handler.removeCallbacks(timeout);
+    handler.removeCallbacks(acceptBest);
+    best = null;
     for (CancellationSignal signal : signals) {
       try {
         signal.cancel();

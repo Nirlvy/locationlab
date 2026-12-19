@@ -24,8 +24,10 @@ public record AccessState(
     return missing(requireMock).isEmpty();
   }
 
+  // An expired one-time grant also returns false for shouldShowRequestPermissionRationale.
+  // Only a recorded denial is a reason to route the user away from the permission dialog.
   public static boolean needsSettings(
-      boolean granted, boolean requestedBefore, boolean showRationale) {
-    return !granted && requestedBefore && !showRationale;
+      boolean granted, boolean deniedBefore, boolean showRationale) {
+    return !granted && deniedBefore && !showRationale;
   }
 }

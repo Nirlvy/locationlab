@@ -12,6 +12,11 @@ public final class SessionLatch {
     owned = false;
   }
 
+  /** The controller can still stop a stalled session. Readers must use alive() instead. */
+  public boolean owned() {
+    return owned;
+  }
+
   public boolean alive(boolean active, long heartbeat, long now, long ttl) {
     return owned && Lease.alive(active, heartbeat, now, ttl);
   }

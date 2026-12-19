@@ -1,0 +1,5 @@
+<resources>
+    <string name="read_permissions">接收端权限：%1$s</string>
+    <string name="google_cleanup_unconfirmed">Google 服务不可用，未确认取消订阅</string>
+    <string name="verification_summary">%1$s · %2$s\n每次回调按接收时间统计，最长间隔包括起止时段。0/0 表示没有回调。</string>
+</resources>

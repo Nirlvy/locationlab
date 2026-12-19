@@ -83,31 +83,52 @@ public final class AccessDialog {
           },
           "选择模拟位置应用",
           () -> AccessChecks.mockAppSettings(activity));
+      var help = ui.button("找不到模拟位置入口？查看 ADB 方法");
+      help.setTextColor(ui.accent);
+      help.setTextSize(13);
+      help.setBackground(ui.ripple(ui.surface, 12));
+      help.setOnClickListener(v -> AccessChecks.mockHelp(activity));
+      content.addView(help, new LinearLayout.LayoutParams(-1, -2));
       row(
           "通知 · 可选", () -> AccessChecks.notificationStatus(activity),
           "申请 / 设置通知", () -> AccessChecks.requestNotifications(activity));
-      row(
-          "电池优化 · 可选",
-              () ->
-                  activity
-                          .getSystemService(PowerManager.class)
-                          .isIgnoringBatteryOptimizations(activity.getPackageName())
-                      ? "标准电池优化已豁免；HyperOS 的额外限制仍需手动检查"
-                      : "仍受标准电池优化约束；若后台运行中断，可手动调整",
-          "电池优化设置",
-              () ->
-                  AccessChecks.open(
-                      activity, new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
     }
-    row("Root 模块 / 会话诊断", moduleInfo, controller ? "打开接收端" : "打开定点", openTarget);
+    row(
+        "电池优化 · 可选",
+            () -> {
+              boolean restricted =
+                  activity
+                      .getSystemService(android.app.ActivityManager.class)
+                      .isBackgroundRestricted();
+              boolean exempt =
+                  activity
+                      .getSystemService(PowerManager.class)
+                      .isIgnoringBatteryOptimizations(activity.getPackageName());
+              String power = restricted ? "系统限制后台活动" : (exempt ? "已豁免标准电池优化" : "标准电池优化生效中");
+              return power
+                  + (controller
+                      ? "。切到后台后定位停更，可在应用耗电管理里允许定点后台运行。"
+                      : "。限时后台验证若出现回调空档，可在应用耗电管理里检查接收端的后台运行设置。");
+            },
+        "电池优化设置",
+            () ->
+                AccessChecks.open(
+                    activity, new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
+    row(
+        controller && mockMode.get() ? "模拟通道与会话" : "模块与会话诊断",
+        moduleInfo,
+        controller ? "打开接收端" : "打开定点",
+        openTarget);
     TextView note = ui.text("", 12);
     note.setTextColor(ui.muted);
     note.setLineSpacing(ui.dp(3), 1f);
     note.setText(
         controller
-            ? "当前 Root 后端使用 LSPosed / Vector，不直接调用 su，因此没有单独的超级用户授权。\n"
-                + "HyperOS 自启动 / 后台限制没有通用查询接口，无法自动判定是否放行。"
-            : "isMock=false 只表示该字段为 false；确认替换效果还需要模块报告与坐标一致。接收端仅在前台读取，无需后台定位授权。");
+            ? mockMode.get()
+                ? "系统和 Google 模拟均保留模拟标记。独立 SDK 可能使用自己的网络定位或缓存，建议用接收端逐项核对。"
+                : "Root 模式使用 LSPosed / Vector。系统定位通常只需勾选系统框架并重启，独立 SDK 的应用内适配需要额外勾选相应应用，再重开该应用。"
+            : "isMock=false 只表示该字段为"
+                  + " false；确认替换效果还需要模块报告与坐标一致。普通读取在离开界面时结束。限时后台验证从前台手动开启，跟随本次测试停止，无需始终允许定位。");
     note.setPadding(0, padding / 2, 0, padding / 2);
     content.addView(note);
     dialog =

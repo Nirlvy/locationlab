@@ -8,6 +8,7 @@ import android.location.*;
 import android.location.provider.ProviderProperties;
 import android.os.*;
 import dev.nirlvy.locationlab.access.AccessChecks;
+import dev.nirlvy.locationlab.access.LocationSources;
 import dev.nirlvy.locationlab.core.Coordinate;
 import java.util.*;
 
@@ -15,30 +16,72 @@ public final class LocationSessionService extends Service {
   public static final String APPLY = "apply", STOP = "stop";
   private final Handler handler = new Handler(Looper.getMainLooper());
   private LocationManager manager;
-  private final Set<String> owned = new HashSet<>();
+  private MockProviders providers;
   private Coordinate point;
   private String mode;
   private boolean running;
   private GoogleMockController google;
+  private ScreenOffGuard screen;
+  private CompatibilityTrial trial;
+  private long wallTime, elapsedNanos, nextProviderCheck;
+  private final BroadcastReceiver display =
+      new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+          if (!running || screen == null) return;
+          updateScreen(SystemClock.elapsedRealtime());
+        }
+      };
+
+  private void startScreenGuard() {
+    IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_ON);
+    filter.addAction(Intent.ACTION_SCREEN_OFF);
+    ScreenOffGuard guard = new ScreenOffGuard(this);
+    registerReceiver(display, filter);
+    screen = guard;
+  }
+
+  private boolean updateScreen(long now) {
+    boolean interactive = screen.isInteractive();
+    if (trial != null) trial.observeScreen(now, interactive);
+    screen.update(interactive, now);
+    SessionStore.screenStatus = screen.status();
+    return interactive;
+  }
+
+  private void beginFrame() {
+    wallTime = System.currentTimeMillis();
+    elapsedNanos = SystemClock.elapsedRealtimeNanos();
+  }
+
   private final Runnable tick =
       new Runnable() {
         public void run() {
           if (!running) return;
+          long next = SystemClock.uptimeMillis() + ("mock".equals(mode) ? 500 : 1000);
           try {
+            long now = SystemClock.elapsedRealtime();
+            if (trial != null && trial.expired(now)) {
+              finish("");
+              return;
+            }
             if (!AccessChecks.granted(
                 LocationSessionService.this, Manifest.permission.ACCESS_FINE_LOCATION))
               throw new IllegalStateException("精确位置授权已撤销，请重新授权");
             if (!manager.isLocationEnabled()) throw new IllegalStateException("系统定位已关闭，模拟已停止");
             if ("mock".equals(mode)) {
-              if (!mockAllowed()) throw new IllegalStateException("模拟位置授权已撤销，请重新选择定点后清理");
-              inject();
+              boolean interactive = updateScreen(now);
+              if (trial != null) trial.sample(now, interactive, point);
+              boolean checkProviders = now >= nextProviderCheck;
+              if (checkProviders) nextProviderCheck = now + 5000;
+              beginFrame();
+              providers.push(checkProviders);
+              reportProviders();
               google.push(point);
             }
-            SessionStore.prefs(LocationSessionService.this)
-                .edit()
-                .putLong("beat", SystemClock.elapsedRealtime())
-                .apply();
-            handler.postDelayed(this, "mock".equals(mode) ? 500 : 1000);
+            SessionStore.pulse();
+            // Include binder work in the interval, and never emit a catch-up burst.
+            handler.postAtTime(this, Math.max(next, SystemClock.uptimeMillis() + 50));
           } catch (Exception e) {
             finish("定位已停止：" + e.getMessage());
           }
@@ -51,8 +94,10 @@ public final class LocationSessionService extends Service {
     manager = getSystemService(LocationManager.class);
     google = GoogleMockController.get(this);
     google.stop();
-    owned.addAll(SessionStore.prefs(this).getStringSet("owned", Set.of()));
-    cleanupProviders();
+    providers =
+        new MockProviders(
+            new PlatformDriver(), SessionStore.prefs(this).getStringSet("owned", Set.of()));
+    providers.cleanup();
     SessionStore.stop(this, "");
   }
 
@@ -73,7 +118,10 @@ public final class LocationSessionService extends Service {
       if (!manager.isLocationEnabled()) throw new IllegalStateException("请先打开系统定位");
       if (!AccessChecks.granted(this, Manifest.permission.ACCESS_FINE_LOCATION))
         throw new SecurityException("请在权限检查中允许精确位置");
-      if (!running && !owned.isEmpty()) throw new IllegalStateException("上次模拟尚未清理，请恢复模拟位置授权后点停止");
+      if (!running && providers.needsCleanup())
+        throw new IllegalStateException("上次模拟尚未清理，请恢复模拟位置授权后点停止");
+      int seconds = intent.getIntExtra("test_seconds", 0);
+      boolean timed = trial != null || seconds != 0;
       NotificationManager nm = getSystemService(NotificationManager.class);
       nm.createNotificationChannel(
           new NotificationChannel("simulation", "定位模拟", NotificationManager.IMPORTANCE_LOW));
@@ -92,8 +140,8 @@ public final class LocationSessionService extends Service {
       Notification n =
           new Notification.Builder(this, "simulation")
               .setSmallIcon(R.drawable.ic_location)
-              .setContentTitle("定点正在运行")
-              .setContentText("点击返回；可随时停止定位模拟")
+              .setContentTitle(timed ? "定点正在测试兼容性" : "定点正在运行")
+              .setContentText(timed ? "计时结束自动停止，也可随时停止" : "点击返回，可随时停止定位模拟")
               .setContentIntent(open)
               .setOngoing(true)
               .addAction(new Notification.Action.Builder(null, "停止", stop).build())
@@ -103,7 +151,20 @@ public final class LocationSessionService extends Service {
       else startForeground(1, n);
       point = candidate;
       if (!running && "mock".equals(requestedMode)) {
-        setupProviders();
+        beginFrame();
+        providers.start(LocationSources.system(manager));
+        startScreenGuard();
+        nextProviderCheck = SystemClock.elapsedRealtime() + 5000;
+        if (seconds != 0)
+          trial =
+              new CompatibilityTrial(
+                  this,
+                  seconds,
+                  intent.getBooleanExtra("test_example", false),
+                  new ArrayList<>(
+                      new TreeSet<>(SessionStore.prefs(this).getStringSet("owned", Set.of()))),
+                  () -> finish(""));
+        reportProviders();
         google.start();
       }
       mode = requestedMode;
@@ -117,89 +178,107 @@ public final class LocationSessionService extends Service {
     return START_NOT_STICKY;
   }
 
-  private void setupProviders() {
-    if (!mockAllowed()) throw new SecurityException("请在开发者选项中选择定点为模拟位置应用");
-    // Platform fused is distinct from Google Play Services FLP.
-    List<String> providers =
-        new ArrayList<>(List.of(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER));
-    if (manager.getAllProviders().contains(LocationManager.FUSED_PROVIDER))
-      providers.add(LocationManager.FUSED_PROVIDER);
-    for (String name : providers) registerProvider(name);
+  private void reportProviders() {
+    var prefs = SessionStore.prefs(this);
+    String warning = providers.warnings();
+    if (!prefs.getString("provider_warning", "").equals(warning))
+      prefs.edit().putString("provider_warning", warning).apply();
   }
 
-  private void registerProvider(String name) {
-    if (Build.VERSION.SDK_INT >= 31) {
-    ProviderProperties props =
-        new ProviderProperties.Builder()
+  private final class PlatformDriver implements MockProviders.Driver {
+    @Override
+    public boolean allowed() {
+      return AccessChecks.mockAllowed(LocationSessionService.this);
+    }
+
+    @Override
+    public void add(String name) {
+      if (Build.VERSION.SDK_INT >= 31) {
+        ProviderProperties props =
+            new ProviderProperties.Builder()
                 .setHasAltitudeSupport(true)
                 .setHasSpeedSupport(true)
                 .setHasBearingSupport(true)
                 .setPowerUsage(ProviderProperties.POWER_USAGE_LOW)
                 .setAccuracy(ProviderProperties.ACCURACY_FINE)
                 .build();
-    manager.addTestProvider(name, props);
-    } else {
-      manager.addTestProvider(name, false, false, false, false, true, true, true,
-          ProviderProperties.POWER_USAGE_LOW, ProviderProperties.ACCURACY_FINE);
-    }
-    owned.add(name);
-    saveOwned();
-    manager.setTestProviderLocation(
-        name,
-        MockFix.create(
-            name, point, System.currentTimeMillis(), SystemClock.elapsedRealtimeNanos()));
-    manager.setTestProviderEnabled(name, true);
-  }
-
-  private void inject() {
-    long wallTime = System.currentTimeMillis();
-    long elapsed = SystemClock.elapsedRealtimeNanos();
-    for (String provider : new HashSet<>(owned)) {
-      Location l = MockFix.create(provider, point, wallTime, elapsed);
-      try {
-        manager.setTestProviderLocation(provider, l);
-      } catch (IllegalArgumentException missingProvider) {
-        // Repair a removed provider once; repeated failures stop the session visibly.
-        registerProvider(provider);
-        manager.setTestProviderLocation(provider, l);
+        manager.addTestProvider(name, props);
+      } else {
+        // SDK 37 requires the ProviderProperties constants here. Both inline to the
+        // legacy values Criteria.POWER_LOW = 1 and Criteria.ACCURACY_FINE = 1.
+        manager.addTestProvider(
+            name,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            true,
+            ProviderProperties.POWER_USAGE_LOW,
+            ProviderProperties.ACCURACY_FINE);
       }
     }
-  }
 
-  private void saveOwned() {
-    SessionStore.prefs(this).edit().putStringSet("owned", new HashSet<>(owned)).commit();
-  }
-
-  private boolean mockAllowed() {
-    return AccessChecks.mockAllowed(this);
-  }
-
-  private void cleanupProviders() {
-    if (!owned.isEmpty() && !mockAllowed())
-      return; // Android may silently ignore removal without this app-op.
-    for (String name : new HashSet<>(owned)) {
-      try {
-        manager.removeTestProvider(name);
-        owned.remove(name);
-      } catch (IllegalArgumentException e) {
-        owned.remove(name);
-      } catch (SecurityException e) {
-        /* Retain ownership for cleanup when permission is restored. */
-      }
+    @Override
+    public void publish(String name) {
+      manager.setTestProviderLocation(name, MockFix.create(name, point, wallTime, elapsedNanos));
     }
-    saveOwned();
+
+    @Override
+    public boolean isEnabled(String name) {
+      return manager.isProviderEnabled(name);
+    }
+
+    @Override
+    public void enable(String name) {
+      manager.setTestProviderEnabled(name, true);
+    }
+
+    @Override
+    public void remove(String name) {
+      manager.removeTestProvider(name);
+    }
+
+    @Override
+    public void persist(Set<String> owned) {
+      // Write through before touching another provider. A killed process needs this cleanup list.
+      if (!SessionStore.prefs(LocationSessionService.this)
+          .edit()
+          .putStringSet("owned", owned)
+          .commit()) throw new IllegalStateException("无法保存模拟通道清理记录");
+    }
+  }
+
+  private void stopUpdates() {
+    running = false;
+    handler.removeCallbacks(tick);
+    if (screen != null) {
+      screen.release();
+      unregisterReceiver(display);
+      SessionStore.screenStatus = screen.status();
+      screen = null;
+    }
+    if (trial != null) {
+      trial.end();
+      trial = null;
+    }
+    SessionStore.screenStatus = "";
+    google.stop();
   }
 
   private void finish(String error) {
-    running = false;
-    google.stop();
-    handler.removeCallbacks(tick);
+    stopUpdates();
     SessionStore.stop(this, error);
-    cleanupProviders();
-    if (!owned.isEmpty())
+    providers.cleanup();
+    if (providers.needsCleanup())
       SessionStore.prefs(this)
           .edit()
-          .putString("error", "模拟已停，但清理权限不足；重新选择本应用为模拟位置应用后再点停止")
+          .putString(
+              "error",
+              AccessChecks.mockAllowed(this)
+                  ? "部分模拟通道未能清理，请重试停止 · " + providers.warnings()
+                  : "请先恢复定点的模拟位置授权，再点停止清理")
           .apply();
     stopForeground(STOP_FOREGROUND_REMOVE);
     stopSelf();
@@ -212,10 +291,9 @@ public final class LocationSessionService extends Service {
 
   @Override
   public void onDestroy() {
-    running = false;
-    handler.removeCallbacks(tick);
+    stopUpdates();
     SessionStore.stop(this, SessionStore.prefs(this).getString("error", ""));
-    cleanupProviders();
+    providers.cleanup();
     super.onDestroy();
   }
 

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="search_all_cities">全国</string>
+    <string name="search_dropdown">%1$s ▾</string>
+    <string name="search_current_city">选择城市，当前%1$s</string>
+    <string name="search_resume">点击“%1$s”继续</string>
+    <string name="compatibility_example_point">临时测试点 · %1$s</string>
+</resources>

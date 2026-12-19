@@ -18,6 +18,7 @@ import java.util.*;
 public final class MainActivity extends Activity {
   private final Handler handler = new Handler(Looper.getMainLooper());
   private Coordinate candidate;
+  private CoordinateSystem datum;
   private Coordinate namedPoint;
   private String placeName = "地图选点", placeAddress = "";
   private TextView placeTitle, placeDetail;
@@ -26,9 +27,11 @@ public final class MainActivity extends Activity {
   private FrameLayout mapHost;
   private TextView coordinates, status, mapNotice, permissionSummary, targetSummary;
   private AccessDialog accessDialog;
-  private Button start, stop, modeButton, currentLocation;
+  private Button start, stop, modeButton, currentLocation, favorite, libraryButton, compatibility;
+  private PlaceLibrary library;
+  private List<PlaceResult> favorites = List.of();
   private CurrentLocationFinder currentFinder;
-  private boolean pendingCurrentPermission, locateOnResume;
+  private boolean pendingCurrentPermission, locateOnResume, saveAfterLocate;
   private org.maplibre.android.maps.MapView libreView;
   private org.maplibre.android.maps.MapLibreMap libreMap;
   private boolean cameraMove = false, creating = true, resumed = false, cameraInitialized = false;
@@ -74,6 +77,9 @@ public final class MainActivity extends Activity {
   public void onCreate(Bundle saved) {
     super.onCreate(saved);
     currentFinder = new CurrentLocationFinder(this);
+    library = new PlaceLibrary(config());
+    datum = CoordinateSystem.selected(config().getString("coordinate_system", ""));
+    favorites = library.favorites();
     ui = new UiKit(this);
     background = ui.background;
     foreground = ui.foreground;
@@ -90,7 +96,7 @@ public final class MainActivity extends Activity {
     placeName = config().getString("candidate_name", "地图选点");
     placeAddress = config().getString("candidate_address", "");
     mode =
-        SessionStore.active(this)
+        SessionStore.running()
             ? SessionStore.prefs(this).getString("mode", "root")
             : config().getString("mode", "mock");
     accessDialog =
@@ -99,6 +105,24 @@ public final class MainActivity extends Activity {
     createMap(saved);
     creating = false;
     renderStatus();
+    if (saved == null) handleSharedPlace(getIntent());
+  }
+
+  @Override
+  protected void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
+    handleSharedPlace(intent);
+  }
+
+  private void handleSharedPlace(Intent intent) {
+    if (Intent.ACTION_SEND.equals(intent.getAction())
+        && "text/plain".equals(intent.getType())
+        && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+      CharSequence shared = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+      if (shared != null && shared.length() > 0 && shared.length() <= MapLinks.MAX_INPUT) {
+        openSearch(false, shared.toString());
+      } else toast("请分享单个地点的文字链接");
+    }
   }
 
   private void buildHome() {
@@ -119,6 +143,11 @@ public final class MainActivity extends Activity {
     subtitle.setOnClickListener(v -> privacyInfo());
     titles.addView(subtitle);
     toolbar.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
+    libraryButton = button("收藏夹");
+    libraryButton.setTextColor(accent);
+    libraryButton.setBackground(ui.ripple(ui.tint, 16));
+    libraryButton.setOnClickListener(v -> openSearch(true));
+    toolbar.addView(libraryButton, new LinearLayout.LayoutParams(-2, dp(44)));
     root.addView(toolbar, new LinearLayout.LayoutParams(-1, dp(76)));
 
     LinearLayout searchBox = new LinearLayout(this);
@@ -137,21 +166,32 @@ public final class MainActivity extends Activity {
     searchBox.addView(arrow);
     searchBox.setFocusable(true);
     searchBox.setContentDescription("搜索目的地");
-    searchBox.setOnClickListener(
-        v -> {
-          cancelCurrentLocation();
-          startActivityForResult(new Intent(this, PlaceSearchActivity.class), 1001);
-        });
+    searchBox.setOnClickListener(v -> openSearch(false));
     LinearLayout.LayoutParams searchParams = new LinearLayout.LayoutParams(-1, dp(54));
     searchParams.setMargins(dp(16), dp(2), dp(16), 0);
     root.addView(searchBox, searchParams);
     permissionSummary = text("", 11);
     permissionSummary.setTextColor(muted);
     permissionSummary.setGravity(Gravity.CENTER_VERTICAL);
-    permissionSummary.setPadding(dp(22), 0, dp(22), 0);
+    permissionSummary.setPadding(dp(22), 0, dp(6), 0);
     permissionSummary.setMinHeight(dp(40));
     permissionSummary.setOnClickListener(v -> accessDialog.show());
-    root.addView(permissionSummary);
+    LinearLayout checks = new LinearLayout(this);
+    checks.setGravity(Gravity.CENTER_VERTICAL);
+    checks.setPadding(0, 0, dp(12), 0);
+    checks.addView(permissionSummary, new LinearLayout.LayoutParams(0, -2, 1));
+    compatibility = button("兼容性测试");
+    compatibility.setTextColor(accent);
+    compatibility.setTextSize(12);
+    compatibility.setPadding(dp(10), 0, dp(10), 0);
+    compatibility.setBackground(ui.ripple(Color.TRANSPARENT, 14));
+    compatibility.setOnClickListener(
+        v ->
+            new CompatibilityDialog(this, ui)
+                .show(
+                    config(), candidate, this::startLocation, this::stopSession, this::openTarget));
+    checks.addView(compatibility);
+    root.addView(checks);
 
     mapHost = new FrameLayout(this);
     mapHost.setBackground(shape(ui.surface, 28));
@@ -185,6 +225,15 @@ public final class MainActivity extends Activity {
     TextView selected = text("已选位置", 12);
     selected.setTextColor(muted);
     row.addView(selected, new LinearLayout.LayoutParams(0, -2, 1));
+    favorite = button("收藏");
+    favorite.setTextSize(13);
+    favorite.setTextColor(accent);
+    favorite.setBackground(ui.ripple(ui.surface, 14));
+    favorite.setPadding(dp(8), 0, dp(8), 0);
+    favorite.setOnClickListener(v -> editFavorite());
+    LinearLayout.LayoutParams favoriteParams = new LinearLayout.LayoutParams(-2, dp(44));
+    favoriteParams.rightMargin = dp(4);
+    row.addView(favorite, favoriteParams);
     modeButton = button("");
     modeButton.setTextSize(12);
     modeButton.setOnClickListener(v -> chooseMode());
@@ -204,7 +253,11 @@ public final class MainActivity extends Activity {
     LinearLayout coordinateRow = new LinearLayout(this);
     coordinateRow.setGravity(Gravity.CENTER_VERTICAL);
     coordinates = text("", 12);
-    coordinates.setTextColor(muted);
+    coordinates.setTextColor(accent);
+    coordinates.setGravity(Gravity.CENTER_VERTICAL);
+    coordinates.setMinHeight(dp(44));
+    coordinates.setFocusable(true);
+    coordinates.setOnClickListener(v -> chooseCoordinates());
     coordinates.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
     coordinateRow.addView(coordinates, new LinearLayout.LayoutParams(0, -2, 1));
     Button edit = button("编辑");
@@ -240,6 +293,40 @@ public final class MainActivity extends Activity {
     bottom.addView(actions);
   }
 
+  private void openSearch(boolean showFavorites) {
+    openSearch(showFavorites, null);
+  }
+
+  private void openSearch(boolean showFavorites, String shared) {
+    cancelCurrentLocation();
+    Intent intent =
+        new Intent(this, PlaceSearchActivity.class)
+            .putExtra(PlaceSearchActivity.OPEN_FAVORITES, showFavorites);
+    if (shared != null) intent.putExtra(PlaceSearchActivity.SHARED_TEXT, shared);
+    startActivityForResult(intent, 1001);
+  }
+
+  private void editFavorite() {
+    if (currentFinder.isRunning()) {
+      toast("正在获取当前位置，定位完成后再收藏");
+      return;
+    }
+    editFavorite(new PlaceResult(placeName, placeAddress, candidate));
+  }
+
+  private void editFavorite(PlaceResult selected) {
+    FavoriteDialog.show(
+        this,
+        ui,
+        library,
+        datum,
+        selected,
+        saved -> {
+          favorites = library.favorites();
+          renderStatus();
+        });
+  }
+
   private void stopSession() {
     SessionStore.stop(this, "");
     try {
@@ -255,7 +342,17 @@ public final class MainActivity extends Activity {
   @Override
   protected void onActivityResult(int request, int result, Intent data) {
     super.onActivityResult(request, result, data);
-    if (request != 1001 || result != RESULT_OK || data == null) return;
+    if (request == AccessChecks.MOCK_SETTINGS_REQUEST) {
+      if (!AccessChecks.mockAllowed(this) && !isFinishing()) AccessChecks.mockHelp(this);
+      return;
+    }
+    if (request != 1001) return;
+    if (result == PlaceSearchActivity.FAVORITE_CURRENT) {
+      saveAfterLocate = true;
+      locateOnResume = true;
+      return;
+    }
+    if (result != RESULT_OK || data == null) return;
     try {
       candidate =
           new Coordinate(
@@ -268,7 +365,7 @@ public final class MainActivity extends Activity {
       cameraInitialized = false;
       moveCamera();
       renderStatus();
-      toast(SessionStore.active(this) ? "已选中地点，点击更新定位后生效" : "已选中地点，点击开始定位即可使用");
+      toast(SessionStore.running() ? "已选中地点，点击更新定位后生效" : "已选中地点，点击开始定位即可使用");
     } catch (IllegalArgumentException e) {
       toast("搜索结果坐标无效，请重新选择");
     }
@@ -309,14 +406,18 @@ public final class MainActivity extends Activity {
         new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
     notice.topMargin = dp(12);
     mapHost.addView(mapNotice, notice);
-    currentLocation = button("◎ 定位");
+    currentLocation = button("◎ 当前位置");
     currentLocation.setTextColor(accent);
     currentLocation.setBackground(ui.ripple(ui.surface, 18));
     currentLocation.setElevation(dp(3));
     currentLocation.setContentDescription("获取当前位置并移动地图；获取过程中再次点击可取消");
-    currentLocation.setOnClickListener(v -> locateCurrent());
+    currentLocation.setOnClickListener(
+        v -> {
+          saveAfterLocate = false;
+          locateCurrent();
+        });
     FrameLayout.LayoutParams locateParams =
-        new FrameLayout.LayoutParams(dp(100), dp(48), Gravity.BOTTOM | Gravity.END);
+        new FrameLayout.LayoutParams(dp(120), dp(48), Gravity.BOTTOM | Gravity.END);
     locateParams.rightMargin = dp(12);
     locateParams.bottomMargin = dp(28);
     mapHost.addView(currentLocation, locateParams);
@@ -367,7 +468,7 @@ public final class MainActivity extends Activity {
 
   private void loadLibreStyle() {
     if (libreMap != null) {
-      mapNotice.setText("正在加载免 Key 地图…");
+      mapNotice.setText("正在加载地图…");
       libreMap.setStyle(
           "https://tiles.openfreemap.org/styles/" + (ui.dark ? "dark" : "bright"),
           s -> mapNotice.setVisibility(View.GONE));
@@ -393,8 +494,9 @@ public final class MainActivity extends Activity {
       return;
     }
     var p = SessionStore.prefs(this);
-    if ((SessionStore.active(this) && "mock".equals(p.getString("mode", "root")))
-        || !p.getStringSet("owned", Set.of()).isEmpty()) {
+    if ((SessionStore.running() && "mock".equals(p.getString("mode", "root")))
+        || !p.getStringSet("owned", Set.of()).isEmpty()
+        || GoogleMockController.get(this).needsCleanup()) {
       toast("请先停止无 Root 模拟并完成清理，再获取当前位置");
       return;
     }
@@ -418,12 +520,20 @@ public final class MainActivity extends Activity {
           .show();
       return;
     }
-    currentLocation.setText("获取中 · 取消");
+    currentLocation.setText("获取中…");
+    currentLocation.setContentDescription("取消获取当前位置");
     currentFinder.start(
         new CurrentLocationFinder.Callback() {
           @Override
           public void onLocation(Coordinate point, float accuracy) {
-            currentLocation.setText("◎ 定位");
+            resetCurrentButton();
+            if (saveAfterLocate) {
+              saveAfterLocate = false;
+              // Saving a bookmark must not move the map, request tiles for this fix, or
+              // overwrite the previous selection if the user cancels the name dialog.
+              editFavorite(new PlaceResult("当前位置", "", point));
+              return;
+            }
             candidate = point;
             namedPoint = point;
             placeName = "当前位置";
@@ -437,7 +547,8 @@ public final class MainActivity extends Activity {
 
           @Override
           public void onFailure(String message) {
-            currentLocation.setText("◎ 定位");
+            resetCurrentButton();
+            saveAfterLocate = false;
             toast(message);
           }
         });
@@ -445,78 +556,96 @@ public final class MainActivity extends Activity {
 
   private void cancelCurrentLocation() {
     if (currentFinder != null) currentFinder.cancel();
-    if (currentLocation != null) currentLocation.setText("◎ 定位");
+    if (currentLocation != null) resetCurrentButton();
+  }
+
+  private void resetCurrentButton() {
+    currentLocation.setText("◎ 当前位置");
+    currentLocation.setContentDescription("获取当前位置并移动地图，获取过程中再次点击可取消");
   }
 
   private String format(Coordinate p) {
-    return String.format(Locale.ROOT, "%.6f, %.6f", p.latitude(), p.longitude());
+    return datum.format(p);
   }
 
   private void renderStatus() {
     if (creating) return;
-    boolean ready = AccessChecks.read(this).ready("mock".equals(mode));
+    var access = AccessChecks.read(this);
+    boolean ready = access.ready("mock".equals(mode));
     permissionSummary.setText(
         ready
             ? "权限已就绪  ·  检查权限与运行状态  ›"
-            : "需要设置  ·  "
-                + AccessChecks.summary(AccessChecks.read(this), "mock".equals(mode))
-                + "  ›");
+            : "需要设置  ·  " + AccessChecks.summary(access, "mock".equals(mode)) + "  ›");
     permissionSummary.setTextColor(ready ? muted : accent);
+    compatibility.setVisibility("mock".equals(mode) ? View.VISIBLE : View.GONE);
     accessDialog.refresh();
     targetSummary.setVisibility("root".equals(mode) ? View.VISIBLE : View.GONE);
-    boolean systemConnected =
-        Lease.alive(
-                true,
-                SessionStore.prefs(this).getLong("system_seen", 0),
-                SystemClock.elapsedRealtime(),
-                4000)
-            && SessionStore.prefs(this).getInt("system_routes", 0) >= 3;
-    targetSummary.setText(systemConnected ? "全局应用  ·  已连接  ›" : "系统模块未连接  ·  查看作用范围  ›");
-    boolean active = SessionStore.active(this);
     var p = SessionStore.prefs(this);
-    boolean dirty = active && !candidate.near(SessionStore.point(this));
+    long now = SystemClock.elapsedRealtime();
+    boolean systemConnected = Lease.alive(true, p.getLong("system_seen", 0), now, 4000);
+    int routes = p.getInt("system_routes", 0);
+    targetSummary.setText(
+        systemConnected ? "系统框架已连接 · " + routes + "/3 类接口 · 查看范围 ›" : "系统框架未连接 · 查看作用范围 ›");
+    boolean active = SessionStore.active(this);
+    boolean stalled = !active && SessionStore.running();
+    boolean googlePending = GoogleMockController.get(this).needsCleanup();
+    boolean systemPending = !p.getStringSet("owned", Set.of()).isEmpty();
+    boolean exampleTest = active && SessionStore.trialUsesExample;
+    boolean dirty = active && !exampleTest && !candidate.near(SessionStore.point(this));
     if (!candidate.near(namedPoint)) {
       placeName = "地图选点";
       placeAddress = "";
       namedPoint = candidate;
     }
-    placeTitle.setText(placeName);
+    PlaceResult saved = PlaceLibrary.at(favorites, candidate);
+    libraryButton.setText(favorites.isEmpty() ? "收藏夹" : "收藏夹 · " + favorites.size());
+    favorite.setText(saved == null ? "☆ 收藏" : "★ 已收藏");
+    favorite.setContentDescription(saved == null ? "收藏已选位置" : "编辑或移除收藏");
+    placeTitle.setText(saved == null ? placeName : saved.name());
     placeDetail.setText(placeAddress);
     placeDetail.setVisibility(placeAddress.isBlank() ? View.GONE : View.VISIBLE);
     saveCandidate();
-    coordinates.setText(format(candidate) + "  WGS84");
+    String position = format(candidate) + "  " + datum.label + " ▾";
+    coordinates.setText(position);
+    coordinates.setContentDescription("切换坐标系，当前为" + datum.label + "，经度、纬度 " + format(candidate));
     modeButton.setText("root".equals(mode) ? "Root 模式 ▾" : "无 Root 模式 ▾");
-    modeButton.setEnabled(!active);
-    modeButton.setAlpha(active ? .65f : 1f);
-    start.setText(active ? (dirty ? "更新定位" : "定位已开启") : "开始定位");
-    start.setEnabled(!active || dirty);
+    modeButton.setEnabled(!active && !stalled);
+    modeButton.setAlpha(modeButton.isEnabled() ? 1f : .65f);
+    start.setText(stalled ? "等待恢复" : active ? (dirty ? "更新定位" : "定位已开启") : "开始定位");
+    start.setEnabled(!stalled && (!active || dirty));
     start.setAlpha(start.isEnabled() ? 1f : .6f);
-    stop.setEnabled(active || !p.getStringSet("owned", Set.of()).isEmpty());
+    stop.setEnabled(active || stalled || systemPending || googlePending);
     stop.setAlpha(stop.isEnabled() ? 1f : .45f);
     String message;
-    if (active && dirty) message = "新位置待应用 · 运行中：" + format(SessionStore.point(this));
+    if (stalled) message = "定位更新中断，请检查后台运行权限，或点停止后重试";
+    else if (exampleTest) message = "临时测试点 · " + CompatibilityDialog.EXAMPLE_NAME + " · 首页选点保留";
+    else if (active && dirty) message = "新位置待应用 · 运行中：" + format(SessionStore.point(this));
     else if (active && "root".equals(mode)) {
-      long now = SystemClock.elapsedRealtime(),
-          used = p.getLong("hook_used", 0),
-          seen = p.getLong("hook_seen", 0);
+      long used = p.getLong("hook_used", 0), seen = p.getLong("hook_seen", 0);
+      if (systemConnected && p.getLong("system_replacements", 0) > 0)
+        message = "系统已处理 " + p.getLong("system_replacements", 0) + " 个位置 · 请核对接收结果";
+      else if (Lease.alive(true, p.getLong("hook_callback_seen", 0), now, 4000))
+        message = "应用模块报告已处理位置回调 · 请在应用中核对";
+      else if (Lease.alive(true, used, now, 4000)) message = "应用模块已报告读取坐标";
+      else if (systemConnected && routes > 0) message = "系统框架已连接 · 等待定位请求";
+      else if (Lease.alive(true, seen, now, 4000)) message = "应用模块已连接 · 等待取位";
+      else message = systemConnected ? "系统未接入定位接口，请查看诊断" : "等待模块连接 · 请检查框架作用域";
+    } else if (active) {
+      String warning = p.getString("provider_warning", "");
       message =
-          systemConnected
-              ? "定位运行中 · 已应用当前选点"
-              : Lease.alive(true, p.getLong("hook_callback_seen", 0), now, 4000)
-                  ? "已替换位置回调 · 请在目标应用核对位置"
-                  : Lease.alive(true, used, now, 4000)
-                      ? "目标已读取替换坐标 · 仅限模块作用范围"
-                      : Lease.alive(true, seen, now, 4000)
-                          ? "模块已连接，等待目标获取位置"
-                          : "等待模块连接：请启用模块并重新打开测试应用";
-    } else if (active)
-      message =
-          "模拟输出："
+          "模拟输出 · "
               + String.join(" / ", new TreeSet<>(p.getStringSet("owned", Set.of())))
-              + " · 2 次/秒";
-    else if (!p.getStringSet("owned", Set.of()).isEmpty()) message = "上次模拟可能尚未清理，请保留模拟位置授权并点停止。";
-    else
+              + (warning.isBlank() ? " · 2 次/秒" : "\n" + warning);
+      if (SessionStore.longestGap() > 3500) message += "\n检测到定位停更，请检查后台耗电设置";
+    } else if (systemPending || googlePending) {
+      message =
+          !p.getString("error", "").isBlank()
+              ? p.getString("error", "")
+              : systemPending ? "模拟通道待清理，请保留模拟位置授权并点停止" : GoogleMockController.get(this).status();
+    } else
       message = p.getString("error", "").isBlank() ? "拖动地图或搜索地点，准备好后开始" : p.getString("error", "");
+    if (SessionStore.trial != null)
+      message += "\n兼容性测试 · 剩余 " + SessionStore.trial.remainingSeconds(now) + " 秒，结束自动停止";
     status.setText(message);
   }
 
@@ -536,15 +665,32 @@ public final class MainActivity extends Activity {
         .show();
   }
 
+  private void chooseCoordinates() {
+    cancelCurrentLocation();
+    ui.dialog()
+        .setTitle("显示与输入坐标系")
+        .setSingleChoiceItems(
+            new String[] {"GCJ-02 · 高德、腾讯（默认）", "WGS84 · GPS 原始坐标", "BD-09 · 百度地图经纬度"},
+            datum.ordinal(),
+            (dialog, index) -> {
+              datum = CoordinateSystem.values()[index];
+              config().edit().putString("coordinate_system", datum.name()).apply();
+              renderStatus();
+              dialog.dismiss();
+            })
+        .setNegativeButton("取消", null)
+        .show();
+  }
+
   private void editCoordinates() {
     cancelCurrentLocation();
     LinearLayout panel = column();
     panel.setPadding(dp(20), dp(8), dp(20), 0);
     EditText lat = new EditText(this), lon = new EditText(this);
-    lat.setHint("纬度（WGS84）");
-    lon.setHint("经度（WGS84）");
-    for (EditText e : new EditText[] {lat, lon}) {
-      TextView fieldLabel = ui.text(e == lat ? "纬度（WGS84）" : "经度（WGS84）", 12);
+    lat.setHint("纬度（-90 ～ 90）");
+    lon.setHint("经度（-180 ～ 180）");
+    for (EditText e : new EditText[] {lon, lat}) {
+      TextView fieldLabel = ui.text(e == lat ? "纬度" : "经度", 12);
       fieldLabel.setTextColor(ui.muted);
       fieldLabel.setPadding(0, 0, 0, dp(6));
       panel.addView(fieldLabel);
@@ -557,11 +703,25 @@ public final class MainActivity extends Activity {
       field.bottomMargin = ui.dp(12);
       panel.addView(e, field);
     }
-    lat.setText(String.format(Locale.ROOT, "%.6f", candidate.latitude()));
-    lon.setText(String.format(Locale.ROOT, "%.6f", candidate.longitude()));
+    Coordinate original = candidate;
+    Coordinate shown = datum.display(original);
+    String originalLat = String.format(Locale.ROOT, "%.6f", shown.latitude());
+    String originalLon = String.format(Locale.ROOT, "%.6f", shown.longitude());
+    lon.setText(originalLon);
+    lat.setText(originalLat);
+    TextView note =
+        ui.text(
+            switch (datum) {
+              case GCJ02 -> "高德、腾讯地图常用坐标。系统输出时近似转换为 WGS84。";
+              case BD09 -> "百度地图经纬度（BD09LL）。系统输出时近似转换为 WGS84。";
+              case WGS84 -> "按 GPS 原始坐标选点，不做偏移。";
+            },
+            12);
+    note.setTextColor(muted);
+    panel.addView(note);
     AlertDialog dialog =
         ui.dialog()
-            .setTitle("编辑 GPS 坐标")
+            .setTitle("编辑坐标 · " + datum.label)
             .setView(panel)
             .setPositiveButton("选中", null)
             .setNegativeButton("取消", null)
@@ -573,15 +733,18 @@ public final class MainActivity extends Activity {
                 .setOnClickListener(
                     w -> {
                       try {
+                        String x = lon.getText().toString().trim(),
+                            y = lat.getText().toString().trim();
+                        // Reconfirming a rounded display value must not move a precise saved point.
                         candidate =
-                            new Coordinate(
-                                Double.parseDouble(lat.getText().toString()),
-                                Double.parseDouble(lon.getText().toString()));
+                            x.equals(originalLon) && y.equals(originalLat)
+                                ? original
+                                : datum.parse(x, y);
                         moveCamera();
                         renderStatus();
                         dialog.dismiss();
                       } catch (IllegalArgumentException e) {
-                        lat.setError("请输入有效的纬度与经度");
+                        lon.setError("请核对经度（±180）和纬度（±90）");
                       }
                     }));
     dialog.show();
@@ -589,15 +752,21 @@ public final class MainActivity extends Activity {
   }
 
   private void startLocation() {
+    startLocation(0, candidate, false);
+  }
+
+  private void startLocation(int seconds, Coordinate output, boolean useExample) {
     cancelCurrentLocation();
     if (AccessChecks.resolveMissingForStart(this, "mock".equals(mode))) return;
     try {
       startForegroundService(
           new Intent(this, LocationSessionService.class)
               .setAction(LocationSessionService.APPLY)
-              .putExtra("lat", candidate.latitude())
-              .putExtra("lon", candidate.longitude())
+              .putExtra("lat", output.latitude())
+              .putExtra("lon", output.longitude())
               .putExtra("mode", mode)
+              .putExtra("test_seconds", seconds)
+              .putExtra("test_example", useExample)
               .putExtra("source_isolation", config().getBoolean("source_isolation", true)));
       handler.postDelayed(this::renderStatus, 300);
     } catch (Exception e) {
@@ -608,6 +777,7 @@ public final class MainActivity extends Activity {
   @Override
   public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
     super.onRequestPermissionsResult(request, permissions, results);
+    AccessChecks.recordResult(this, permissions, results);
     renderStatus();
     if (request == AccessChecks.LOCATION_REQUEST && pendingCurrentPermission) {
       pendingCurrentPermission = false;
@@ -624,21 +794,32 @@ public final class MainActivity extends Activity {
   }
 
   private String moduleInfo() {
-    if ("mock".equals(mode))
-      return "无 Root 模式 · 兼容定位参数已内置\n"
-          + getSharedPreferences("flp_experiment", MODE_PRIVATE)
-              .getString("status", "Google 融合定位将在开始后启用");
     var p = SessionStore.prefs(this);
+    if ("mock".equals(mode)) {
+      boolean active = SessionStore.active(this);
+      String channels = String.join(" / ", new TreeSet<>(p.getStringSet("owned", Set.of())));
+      String warning = p.getString("provider_warning", "");
+      long gap = SessionStore.longestGap();
+      return (active ? "系统模拟 · " + channels : "系统模拟未运行")
+          + (active && !warning.isBlank() ? "\n" + warning : "")
+          + "\n"
+          + GoogleMockController.get(this).status()
+          + (active && !SessionStore.screenStatus.isEmpty() ? "\n" + SessionStore.screenStatus : "")
+          + (active && gap > 0 ? String.format(Locale.ROOT, "\n本次最长更新间隔 %.1f 秒", gap / 1000.0) : "")
+          + (active && gap > 3500 ? "\n更新出现中断，请查看定点的后台运行权限。" : "");
+    }
     boolean connected =
         Lease.alive(true, p.getLong("system_seen", 0), SystemClock.elapsedRealtime(), 4000);
-    return "范围：全局应用（本用户的普通应用）\n系统模块："
+    return "系统定位 · 勾选系统框架并重启后，同一用户下的普通应用通常无需逐个勾选。"
+        + "\n应用内适配 · 需要该应用加入作用域并重新打开。"
+        + "\n系统模块："
         + (connected
             ? p.getString("system_version", "未知")
                 + " · 接入 "
                 + p.getInt("system_routes", 0)
                 + "/3 类接口"
             : "未连接；在框架勾选“系统框架”并重启手机")
-        + "\n系统坐标替换："
+        + "\n本次系统位置处理："
         + p.getLong("system_replacements", 0)
         + (p.getString("system_error", "").isBlank()
             ? ""
@@ -671,14 +852,16 @@ public final class MainActivity extends Activity {
                 + String.format(
                     Locale.ROOT,
                     "%.6f, %.6f %s",
-                    Double.longBitsToDouble(p.getLong("sdk_lat", 0)),
                     Double.longBitsToDouble(p.getLong("sdk_lon", 0)),
+                    Double.longBitsToDouble(p.getLong("sdk_lat", 0)),
                     p.getString("sdk_coord_type", "")))
         + (p.getString("sdk_error", "").isBlank()
             ? ""
             : "\nSDK 适配异常：" + p.getString("sdk_error", ""))
-        + "\n高德地图防回跳："
-        + (p.getBoolean("source_isolation", false) ? "已开启" : "未开启")
+        + "\n高德地图来源限制："
+        + (p.getStringSet("hook_isolated_clients", Set.of()).contains("com.autonavi.minimap")
+            ? "已连接"
+            : "未连接")
         + " · 已接入接口 "
         + p.getInt("hook_source_routes", 0)
         + "\n网络定位来源限制："
@@ -704,18 +887,29 @@ public final class MainActivity extends Activity {
     ui.dialog()
         .setTitle("使用说明与数据来源")
         .setMessage(
-            "无 Root：在开发者选项中选择定点为模拟位置应用，先开始定位，再打开测试 App 取位。系统会保留模拟标记，部分 App 可能不采用。停止后移除测试提供者。\n\n"
+            "默认显示和输入国内常用的 GCJ-02，经度在前，纬度在后。点坐标行可切换百度 BD-09 或 WGS84。切换不会移动地图或修改正在输出的位置。中国大陆以外请使用"
+                + " WGS84。坐标转换存在误差。\n\n"
+                + "无 Root 模式需选择定点为模拟位置应用。找不到入口时，可在权限检查页查看 ADB"
+                + " 方法。系统保留模拟标记，部分应用可能不采用。可在「兼容性测试」调整熄屏保活、查看最近一次测试统计。\n\n"
                 + "免 Key 地图由 OpenFreeMap 提供，数据来自 OpenStreetMap /"
                 + " OpenMapTiles；加载地图会向服务方请求当前浏览区域。\n\n"
-                + "地点搜索由 Photon 提供，数据来自 OpenStreetMap。点击搜索时只发送搜索词，不附带设备当前位置。最近选择仅保存在本机，可在搜索页清空。\n\n"
+                + "多源搜索查询系统、Photon、城镇地名和已配置密钥的高德、百度、腾讯地图。密钥在本机加密保存。点搜索后才提交关键词和指定城市，不附加手机定位。\n\n"
+                + "分享地点到定点只预填内容。点击解析高德短链会向高德请求地点信息。\n\n"
+                + "收藏和最近选择均保存在本机。收藏夹可直接获取当前位置，清空最近选择会保留收藏。\n\n"
+                + "Root 模式需在 LSPosed / Vector 启用定点。系统定位勾选系统框架并重启，独立 SDK 的应用内适配需另勾选相应应用。\n\n"
                 + "本应用不上传模拟坐标日志；Root 运行期间，同一用户的普通应用可读取所选测试坐标。停止后外部读取不返回历史坐标，且不会自动恢复运行。")
         .setNeutralButton(
             "地图数据来源",
-            (d, w) ->
+            (d, w) -> {
+              try {
                 startActivity(
                     new Intent(
                         Intent.ACTION_VIEW,
-                        android.net.Uri.parse("https://www.openstreetmap.org/copyright"))))
+                        android.net.Uri.parse("https://www.openstreetmap.org/copyright")));
+              } catch (ActivityNotFoundException | SecurityException unavailable) {
+                toast("未找到可用浏览器");
+              }
+            })
         .setPositiveButton("关闭", null)
         .show();
   }
@@ -750,7 +944,10 @@ public final class MainActivity extends Activity {
   @Override
   protected void onResume() {
     super.onResume();
+    AccessChecks.refreshGrants(this);
     resumed = true;
+    SessionStore.homeVisible = true;
+    favorites = library.favorites();
     if (libreView != null) libreView.onResume();
     handler.post(refresh);
     if (locateOnResume) {
@@ -762,6 +959,7 @@ public final class MainActivity extends Activity {
   @Override
   protected void onPause() {
     resumed = false;
+    SessionStore.homeVisible = false;
     cancelCurrentLocation();
     handler.removeCallbacks(refresh);
     saveCandidate();

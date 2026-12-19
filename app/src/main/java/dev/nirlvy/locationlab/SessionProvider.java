@@ -28,19 +28,19 @@ public final class SessionProvider extends ContentProvider {
     String callerPackage =
         getCallingPackage(); // Android validates this name against the calling UID.
     boolean system = caller == android.os.Process.SYSTEM_UID;
-    boolean signed =
-        getContext().getPackageManager().checkSignatures(caller, owner)
-            == android.content.pm.PackageManager.SIGNATURE_MATCH;
     if (diagnostic
-        ? !signed
+        ? getContext().getPackageManager().checkSignatures(caller, owner)
+            != android.content.pm.PackageManager.SIGNATURE_MATCH
         : caller != owner
             && !system
             && !GlobalScope.application(caller, owner, callerPackage, SessionStore.PACKAGE))
       throw new SecurityException("不允许读取此会话");
     var p = SessionStore.prefs(getContext());
+    boolean live = SessionStore.active(getContext());
+    boolean active = live && "root".equals(p.getString("mode", "mock"));
     // This is diagnostic liveness, not a security attestation.
     if (!diagnostic && system && extras != null) {
-      int count = Math.max(0, extras.getInt("system_replacements", 0));
+      int count = active ? Math.max(0, extras.getInt("system_replacements", 0)) : 0;
       var edit =
           p.edit()
               .putLong("system_seen", SystemClock.elapsedRealtime())
@@ -50,66 +50,64 @@ public final class SessionProvider extends ContentProvider {
               .putLong("system_replacements", p.getLong("system_replacements", 0) + count);
       if (count > 0) edit.putLong("system_used", SystemClock.elapsedRealtime());
       edit.apply();
-    } else if (!diagnostic && caller != owner) {
+    } else if (active
+        && !diagnostic
+        && !system
+        && caller != owner
+        && extras != null
+        && !extras.getString("module_version", "").isBlank()) {
       var edit = p.edit().putLong("hook_seen", SystemClock.elapsedRealtime());
       var isolatedClients =
           new HashSet<>(p.getStringSet("hook_isolated_clients", java.util.Set.of()));
       if (GlobalScope.isolateSources(
-          SessionStore.active(getContext()) && "root".equals(p.getString("mode", "mock")),
-          p.getBoolean("source_isolation", false),
-          callerPackage)) isolatedClients.add(callerPackage);
+          active, p.getBoolean("source_isolation", false), callerPackage))
+        isolatedClients.add(callerPackage);
       else isolatedClients.remove(callerPackage);
       edit.putStringSet("hook_isolated_clients", isolatedClients);
-      if (SessionStore.active(getContext())) {
-        var clients = new HashSet<>(p.getStringSet("hook_clients", java.util.Set.of()));
-        if (clients.size() < 100) clients.add(callerPackage);
-        edit.putStringSet("hook_clients", clients);
-      }
-      if (extras != null && extras.getBoolean("used", false))
+      var clients = new HashSet<>(p.getStringSet("hook_clients", java.util.Set.of()));
+      if (clients.size() < 100) clients.add(callerPackage);
+      edit.putStringSet("hook_clients", clients);
+      if (extras.getBoolean("used", false))
         edit.putLong("hook_used", SystemClock.elapsedRealtime());
-      if (extras != null) {
-        edit.putString("hook_version", extras.getString("module_version", "旧版未报告"));
-        edit.putLong(
-            "hook_radio_reads",
-            p.getLong("hook_radio_reads", 0) + Math.max(0, extras.getInt("radio_reads", 0)));
-        edit.putLong(
-            "hook_raw_events",
-            p.getLong("hook_raw_events", 0) + Math.max(0, extras.getInt("raw_events", 0)));
-        edit.putInt("hook_source_routes", extras.getInt("source_routes", 0));
-        int callbacks = Math.max(0, extras.getInt("callbacks", 0));
-        int objects = Math.max(0, extras.getInt("objects", 0));
-        if (callbacks > 0) edit.putLong("hook_callback_seen", SystemClock.elapsedRealtime());
-        edit.putLong("hook_callbacks", p.getLong("hook_callbacks", 0) + callbacks);
-        edit.putLong("hook_objects", p.getLong("hook_objects", 0) + objects);
-        int sdkRewrites = Math.max(0, extras.getInt("sdk_rewrites", 0));
-        edit.putInt(
-            "sdk_routes", Math.max(p.getInt("sdk_routes", 0), extras.getInt("sdk_routes", 0)));
-        edit.putLong("sdk_rewrites", p.getLong("sdk_rewrites", 0) + sdkRewrites);
-        edit.putLong(
-            "sdk_skipped",
-            p.getLong("sdk_skipped", 0) + Math.max(0, extras.getInt("sdk_skipped", 0)));
-        if (!extras.getString("sdk_error", "").isBlank())
-          edit.putString("sdk_error", extras.getString("sdk_error"));
-        if (sdkRewrites > 0) {
-          edit.putString("sdk_last_package", callerPackage)
-              .putLong("sdk_delivered_at", extras.getLong("sdk_delivered_at", 0))
-              .putString("sdk_coord_type", extras.getString("sdk_coord_type", ""))
-              .putLong("sdk_lat", Double.doubleToLongBits(extras.getDouble("sdk_lat")))
-              .putLong("sdk_lon", Double.doubleToLongBits(extras.getDouble("sdk_lon")));
-        }
+      edit.putString("hook_version", reportText(extras, "module_version"));
+      edit.putLong(
+          "hook_radio_reads",
+          p.getLong("hook_radio_reads", 0) + Math.max(0, extras.getInt("radio_reads", 0)));
+      edit.putLong(
+          "hook_raw_events",
+          p.getLong("hook_raw_events", 0) + Math.max(0, extras.getInt("raw_events", 0)));
+      edit.putInt("hook_source_routes", extras.getInt("source_routes", 0));
+      int callbacks = Math.max(0, extras.getInt("callbacks", 0));
+      int objects = Math.max(0, extras.getInt("objects", 0));
+      if (callbacks > 0) edit.putLong("hook_callback_seen", SystemClock.elapsedRealtime());
+      edit.putLong("hook_callbacks", p.getLong("hook_callbacks", 0) + callbacks);
+      edit.putLong("hook_objects", p.getLong("hook_objects", 0) + objects);
+      int sdkRewrites = Math.max(0, extras.getInt("sdk_rewrites", 0));
+      edit.putInt(
+          "sdk_routes", Math.max(p.getInt("sdk_routes", 0), extras.getInt("sdk_routes", 0)));
+      edit.putLong("sdk_rewrites", p.getLong("sdk_rewrites", 0) + sdkRewrites);
+      edit.putLong(
+          "sdk_skipped",
+          p.getLong("sdk_skipped", 0) + Math.max(0, extras.getInt("sdk_skipped", 0)));
+      if (!extras.getString("sdk_error", "").isBlank())
+        edit.putString("sdk_error", reportText(extras, "sdk_error"));
+      if (sdkRewrites > 0) {
+        edit.putString("sdk_last_package", callerPackage)
+            .putLong("sdk_delivered_at", extras.getLong("sdk_delivered_at", 0))
+            .putString("sdk_coord_type", reportText(extras, "sdk_coord_type"))
+            .putLong("sdk_lat", Double.doubleToLongBits(extras.getDouble("sdk_lat")))
+            .putLong("sdk_lon", Double.doubleToLongBits(extras.getDouble("sdk_lon")));
       }
       edit.apply();
     }
-    Coordinate point = SessionStore.point(getContext());
     Bundle result = new Bundle();
-    boolean active =
-        SessionStore.active(getContext()) && "root".equals(p.getString("mode", "mock"));
     result.putBoolean("active", active);
-    // Inactive public reads must not expose coordinates saved from an earlier session.
-    if (active || diagnostic) {
+    // Even a signed diagnostic client does not need the previous session's coordinates.
+    if (active || (diagnostic && live)) {
+      Coordinate point = SessionStore.point(getContext());
       result.putDouble("lat", point.latitude());
       result.putDouble("lon", point.longitude());
-      result.putLong("beat", p.getLong("beat", 0));
+      result.putLong("beat", SessionStore.beat());
     }
     result.putString("scope", "all");
     result.putInt("owner_uid", owner);
@@ -122,9 +120,18 @@ public final class SessionProvider extends ContentProvider {
         GlobalScope.isolateSources(active, p.getBoolean("source_isolation", false), callerPackage));
     if (diagnostic) {
       // A normal diagnostic read must never count as a module handshake / usage report.
-      result.putBoolean("session_active", SessionStore.active(getContext()));
+      result.putBoolean("session_active", live);
+      var trial = SessionStore.trial;
+      if (live && trial != null) result.putLong("trial_deadline", trial.deadline());
+      result.putBoolean("session_stalled", !live && SessionStore.running());
       result.putString("mode", p.getString("mode", "root"));
+      result.putString(
+          "coordinate_system",
+          getContext()
+              .getSharedPreferences("config", android.content.Context.MODE_PRIVATE)
+              .getString("coordinate_system", "GCJ02"));
       result.putLong("started", p.getLong("started", 0));
+      result.putLong("applied", p.getLong("applied", 0));
       result.putLong("hook_seen", p.getLong("hook_seen", 0));
       result.putLong("hook_used", p.getLong("hook_used", 0));
       result.putLong("hook_callback_seen", p.getLong("hook_callback_seen", 0));
@@ -135,8 +142,15 @@ public final class SessionProvider extends ContentProvider {
       result.putLong("system_used", p.getLong("system_used", 0));
       result.putInt("system_routes", p.getInt("system_routes", 0));
       result.putLong("system_replacements", p.getLong("system_replacements", 0));
+      result.putLong("longest_gap", SessionStore.longestGap());
+      result.putString("provider_warning", p.getString("provider_warning", ""));
     }
     return result;
+  }
+
+  private static String reportText(Bundle extras, String key) {
+    String text = extras.getString(key, "");
+    return text.length() <= 120 ? text : text.substring(0, 120);
   }
 
   @Override
