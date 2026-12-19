@@ -2,6 +2,10 @@
 
 定点是 Android 固定位置测试工具。主程序 **0.3.3（22）** 和接收端 **0.2.1（6）** 均以 Android 9（API 28）为最低安装版本。主程序包含 ARM 64 位和 32 位地图原生库。接收端用于核对其他进程实际收到的位置，可以单独选装。
 
+[下载最新正式版](https://github.com/Nirlvy/locationlab/releases/latest) · [查看发布记录](https://github.com/Nirlvy/locationlab/releases) · [构建与发布](https://github.com/Nirlvy/locationlab/actions/workflows/publish-locationlab.yml)
+
+下载 `LocationLab-版本号.apk` 安装主程序。需要独立核对定位时再安装 `LocationLab-Probe-版本号.apk`。两者版本号各自独立，覆盖安装需要签名一致。
+
 ## 选点和收藏
 
 1. 首页默认使用 **GCJ-02，经度在前，纬度在后**。可以拖动地图、点地图选点，或点“编辑”输入坐标。点蓝色坐标行可切换为百度 BD-09 经纬度或 GPS 原始 WGS84 坐标，应用会记住选择。
@@ -150,6 +154,27 @@ Windows 下使用 PowerShell 7、JDK 17、Android SDK Platform 37 和 Build Tool
 
 Release 文件分别位于 `app/build/outputs/apk/release/` 和 `probe/build/outputs/apk/release/`。自行生成的证书与已发布安装包的证书不同。覆盖安装需保留原签名，配套诊断需让两个 APK 使用同一证书。
 
+## 用 GitHub Actions 发布
+
+每次推送到 `main` 都会自动打包、签名。到 [定点 · 构建与发布](https://github.com/Nirlvy/locationlab/actions/workflows/publish-locationlab.yml) 打开对应提交，在 **Artifacts** 中下载 `LocationLab-版本号-signed`，包含主程序、接收端及 SHA-256 校验文件。签名包保留 30 天。
+
+当主程序的版本号首次发布时，工作流自动创建同名版本标签和 [GitHub Release](https://github.com/Nirlvy/locationlab/releases)。同版本后续提交会生成新的构建产物，保留原 Release。要发布下一版，在 `app/build.gradle` 里更新 `versionName` 和 `versionCode` 后推送即可。接收端独立维护版本号。
+
+也可手动运行工作流或推送 `v主版本.次版本.修订号` 格式的标签。已有标签必须与主程序版本和待发布提交匹配。
+
+### 维护签名
+
+在仓库的 **Settings → Environments → release-signing** 中，仅允许 `main` 分支和 `v*.*.*` 标签使用该环境。配置以下两个 Actions 环境密钥。
+
+| 名称 | 内容 |
+| --- | --- |
+| `LOCATIONLAB_KEYSTORE_BASE64` | 现有签名库文件的 Base64，密钥别名为 `location` |
+| `LOCATIONLAB_STORE_PASSWORD` | 密钥库和别名共用的密码 |
+
+私钥文件和密码只保存在本机及受限的环境密钥中。工作流的 `EXPECTED_CERT` 为历史公开证书的 SHA-256 指纹。签名变更会影响覆盖安装。自行维护的分支需要使用自己的证书并相应更新指纹。
+
+## 项目结构
+
 | 目录 | 内容 |
 | --- | --- |
 | `app/` | 地图、搜索、收藏、定位会话和 Root 模块 |
@@ -157,6 +182,7 @@ Release 文件分别位于 `app/build/outputs/apk/release/` 和 `probe/build/out
 | `access/` | 两个应用共用的权限流程、定位来源和界面组件 |
 | `probe/` | 独立接收端，另有用于独立包名验证的 globalCheck 变体 |
 | `scripts/` | 签名初始化、模拟位置授权和事件查询、APK 检查和脚本测试 |
+| `.github/workflows/` | 版本标签发布和手动签名验证 |
 
 [0.3.3 多源搜索与定位实测](docs/review-0.3.3.md) · [0.3.2 地点搜索验证](docs/search-0.3.2.md) · [0.3.1 后台和熄屏实测](docs/review-0.3.1.md) · [0.3.0 项目审阅与真机验证](docs/review-0.3.0.md) · [地图数据署名](https://www.openstreetmap.org/copyright) · [FakeLoc 许可声明](app/src/main/assets/licenses/FakeLoc-MIT.txt)
 

@@ -1,6 +1,5 @@
 plugins { id 'com.android.application' }
-def signingData = new Properties()
-rootProject.file('signing/local.properties').withInputStream { signingData.load(it) }
+apply from: rootProject.file('gradle/local-signing.gradle')
 android {
     namespace 'dev.nirlvy.locationlab'
     compileSdk 37
@@ -14,17 +13,8 @@ android {
         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
     }
     buildFeatures { buildConfig = true }
-    signingConfigs {
-        localTest {
-            storeFile rootProject.file('signing/location-dev.jks')
-            storePassword signingData.getProperty('storePassword')
-            keyAlias 'location'
-            keyPassword signingData.getProperty('storePassword')
-        }
-    }
     buildTypes {
-        debug { signingConfig signingConfigs.localTest }
-        release { signingConfig signingConfigs.localTest; minifyEnabled false }
+        release { minifyEnabled false }
     }
     compileOptions { coreLibraryDesugaringEnabled true; sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
     packaging { jniLibs { useLegacyPackaging = false } }

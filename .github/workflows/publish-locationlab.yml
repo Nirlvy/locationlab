@@ -1,0 +1,176 @@
+name: 定点 · 构建与发布
+
+on:
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  BUILD_TOOLS: 36.0.0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: 打包主程序和接收端
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      app: ${{ steps.versions.outputs.app }}
+      probe: ${{ steps.versions.outputs.probe }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: 准备 Android SDK
+        run: sdkmanager "platforms;android-37.0" "build-tools;$BUILD_TOOLS"
+      - name: 构建两个 Release APK
+        run: ./gradlew --no-daemon -PunsignedRelease=true :app:assembleRelease :probe:assembleRelease
+      - name: 读取 APK 版本
+        id: versions
+        run: |
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          mkdir unsigned
+          cp app/build/outputs/apk/release/app-release-unsigned.apk unsigned/app.apk
+          cp probe/build/outputs/apk/release/probe-release-unsigned.apk unsigned/probe.apk
+          python3 scripts/release_metadata.py --ref "$GITHUB_REF" --aapt2 "$tools/aapt2" \
+            unsigned/app.apk unsigned/probe.apk >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: unsigned/*.apk
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+
+  sign:
+    name: 签名与验签
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release-signing
+    # No checkout, Gradle invocation or repository scripts on this runner.
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+          path: unsigned
+      - name: 准备 Android 签名工具
+        run: sdkmanager "build-tools;$BUILD_TOOLS"
+      - name: 使用发布证书签名
+        env:
+          KEYSTORE_B64: ${{ secrets.LOCATIONLAB_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.LOCATIONLAB_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_B64" && test -n "$STORE_PASSWORD" || {
+            echo "::error::未配置 release-signing 环境的签名密钥"
+            exit 1
+          }
+          umask 077
+          keyfile=$(mktemp "$RUNNER_TEMP/locationlab.XXXXXXXX")
+          trap 'rm -f -- "$keyfile"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$keyfile"
+          unset KEYSTORE_B64
+          mkdir signed
+          for module in app probe; do
+            "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" sign \
+              --ks "$keyfile" --ks-key-alias location \
+              --ks-pass env:STORE_PASSWORD --key-pass env:STORE_PASSWORD \
+              --v4-signing-enabled false \
+              --out "signed/$module.apk" "unsigned/$module.apk"
+          done
+      - name: 核对历史发布证书并生成校验文件
+        env:
+          APP_VERSION: ${{ needs.build.outputs.app }}
+          PROBE_VERSION: ${{ needs.build.outputs.probe }}
+          # SHA-256 of the public certificate used by LocationLab v0.2.6.
+          EXPECTED_CERT: a707ef8720527d7b04b4784c3aa7a1da02eaf7c2d275bb3e65a6d91673809a00
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          cd signed
+          for apk in app.apk probe.apk; do
+            "$tools/zipalign" -c -P 16 4 "$apk"
+            certs=$("$tools/apksigner" verify --print-certs "$apk")
+            signer=$(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: //p' <<< "$certs")
+            if [[ "$signer" != "$EXPECTED_CERT" ]]; then
+              echo "::error::$apk 与历史发布证书不一致"
+              exit 1
+            fi
+          done
+          mv app.apk "LocationLab-$APP_VERSION.apk"
+          mv probe.apk "LocationLab-Probe-$PROBE_VERSION.apk"
+          sha256sum ./*.apk | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: LocationLab-${{ needs.build.outputs.app }}-signed
+          path: |
+            signed/*.apk
+            signed/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    name: 首次发布当前版本
+    needs: [build, sign]
+    concurrency: locationlab-release-${{ needs.build.outputs.app }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: LocationLab-${{ needs.build.outputs.app }}-signed
+          path: release
+      - name: 发布主程序、接收端和 SHA-256 校验文件
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          APP_VERSION: ${{ needs.build.outputs.app }}
+          PROBE_VERSION: ${{ needs.build.outputs.probe }}
+        run: |
+          set -euo pipefail
+          tag="v$APP_VERSION"
+          if gh release view "$tag" --json tagName >/dev/null 2>&1; then
+            echo "已发布 $tag，本次签名包请从本次运行的 Artifacts 下载。" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # An existing tag must point at this exact commit. Never move a published tag.
+          refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$tag" <<< "$refs"; then
+            [[ "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" == "$GITHUB_SHA" ]]
+          else
+            [[ "$GITHUB_REF" == "refs/heads/main" ]]
+          fi
+          sha256sum --check --strict SHA256SUMS.txt
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          **主程序** 下载 \`LocationLab-$APP_VERSION.apk\`，支持 Android 9 及以上版本。
+          **接收端** \`LocationLab-Probe-$PROBE_VERSION.apk\` 用于独立核对定位回调，可按需安装。
+
+          两个 APK 均已通过原发布证书校验。下载后可使用 \`SHA256SUMS.txt\` 核对文件。
+
+          [使用说明](https://github.com/$GH_REPO/blob/$GITHUB_SHA/README.md)
+          EOF
+          gh release create "$tag" --target "$GITHUB_SHA" \
+            --title "定点 $APP_VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
+            "LocationLab-$APP_VERSION.apk" "LocationLab-Probe-$PROBE_VERSION.apk" SHA256SUMS.txt

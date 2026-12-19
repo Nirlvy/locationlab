@@ -1,6 +1,5 @@
 plugins { id 'com.android.application' }
-def signingData = new Properties()
-rootProject.file('signing/local.properties').withInputStream { signingData.load(it) }
+apply from: rootProject.file('gradle/local-signing.gradle')
 android {
     namespace 'dev.nirlvy.locationlab.probe'
     compileSdk 37
@@ -9,10 +8,8 @@ android {
         applicationId 'dev.nirlvy.locationlab.probe'; minSdk 28; targetSdk 37; versionCode 6; versionName '0.2.1'
         manifestPlaceholders = [appLabel: '定点接收端']
     }
-    signingConfigs { localTest { storeFile rootProject.file('signing/location-dev.jks'); storePassword signingData.getProperty('storePassword'); keyAlias 'location'; keyPassword signingData.getProperty('storePassword') } }
     buildTypes {
-        debug { signingConfig signingConfigs.localTest }
-        release { signingConfig signingConfigs.localTest; minifyEnabled false }
+        release { minifyEnabled false }
         globalCheck {
             initWith debug
             applicationIdSuffix '.global'
