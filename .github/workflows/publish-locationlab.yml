@@ -36,7 +36,10 @@ jobs:
           java-version: '17'
           cache: gradle
       - name: 准备 Android SDK
-        run: sdkmanager "platforms;android-37.0" "build-tools;$BUILD_TOOLS"
+        run: |
+          if [[ ! -f "$ANDROID_HOME/platforms/android-37.0/android.jar" || ! -x "$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt2" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;$BUILD_TOOLS"
+          fi
       - name: 构建两个 Release APK
         run: ./gradlew --no-daemon -PunsignedRelease=true :app:assembleRelease :probe:assembleRelease
       - name: 读取 APK 版本
@@ -70,7 +73,11 @@ jobs:
           name: unsigned
           path: unsigned
       - name: 准备 Android 签名工具
-        run: sdkmanager "build-tools;$BUILD_TOOLS"
+        run: |
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          if [[ ! -x "$tools/apksigner" || ! -x "$tools/zipalign" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;$BUILD_TOOLS"
+          fi
       - name: 使用发布证书签名
         env:
           KEYSTORE_B64: ${{ secrets.LOCATIONLAB_KEYSTORE_BASE64 }}
