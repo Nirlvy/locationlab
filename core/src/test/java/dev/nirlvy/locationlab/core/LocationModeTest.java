@@ -18,15 +18,14 @@ public class LocationModeTest {
   }
 
   @Test
-  public void compatibilityKeepsTheSameProviderCadenceAndNeedsMockAuthorization() {
-    LocationMode mode = LocationMode.from("root_compat");
-    assertEquals(mode, LocationMode.preference(mode.id));
-    assertTrue(mode.usesModule);
-    assertTrue(LocationMode.hasMockOutput(mode.id));
-    assertEquals(500, mode.intervalMillis());
-    assertEquals(LocationMode.MOCK.intervalMillis(), mode.intervalMillis());
-    assertFalse(new AccessState(true, true, true, false).ready(mode.usesMock));
-    assertTrue(new AccessState(true, true, true, true).ready(mode.usesMock));
+  public void retiredCompatibilityPreferenceDefaultsToMockButCannotStartAService() {
+    assertArrayEquals(
+        new LocationMode[] {LocationMode.MOCK, LocationMode.ROOT}, LocationMode.values());
+    assertNull(LocationMode.from("root_compat"));
+    assertEquals(LocationMode.MOCK, LocationMode.preference("root_compat"));
+    assertEquals(500, LocationMode.MOCK.intervalMillis());
+    assertEquals(1000, LocationMode.ROOT.intervalMillis());
+    assertFalse(new AccessState(true, true, true, false).ready(LocationMode.MOCK.usesMock));
   }
 
   @Test

@@ -5,11 +5,9 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
-import android.os.SystemClock;
 import android.widget.Toast;
 import dev.nirlvy.locationlab.access.DebugOptions;
 import dev.nirlvy.locationlab.core.LocationMode;
-import dev.nirlvy.locationlab.probe.TimedProbeService;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
@@ -36,12 +34,6 @@ final class DebugReport {
   static String summary(Context context) {
     if (!DebugOptions.enabled(context)) return "";
     var prefs = SessionStore.prefs(context);
-    var trial = SessionStore.trial;
-    String report =
-        trial == null
-            ? prefs.getString(CompatibilityTrial.REPORT, "")
-            : CompatibilityTrial.describe(context, trial, SystemClock.elapsedRealtime());
-    String probe = TimedProbeService.report(context);
     var mode = LocationMode.from(prefs.getString("mode", ""));
     return "定点 "
         + BuildConfig.VERSION_NAME
@@ -51,10 +43,10 @@ final class DebugReport {
         + prefs.getLong("periodic_count", 0)
         + "\n应用回调 "
         + prefs.getLong("hook_callbacks", 0)
-        + "\n兼容性测试\n"
-        + (report.isBlank() ? "暂无统计" : report)
-        + "\n内置回调验证\n"
-        + (probe.isBlank() ? "暂无统计" : probe)
+        + "\nSDK 回调 "
+        + prefs.getLong("sdk_rewrites", 0)
+        + "\n系统位置处理 "
+        + prefs.getLong("system_replacements", 0)
         + "\n";
   }
 

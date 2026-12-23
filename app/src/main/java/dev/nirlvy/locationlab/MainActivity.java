@@ -15,7 +15,6 @@ import dev.nirlvy.locationlab.access.DebugOptions;
 import dev.nirlvy.locationlab.access.UiKit;
 import dev.nirlvy.locationlab.core.*;
 import dev.nirlvy.locationlab.probe.ProbeActivity;
-import dev.nirlvy.locationlab.probe.TimedProbeService;
 import java.util.*;
 
 public final class MainActivity extends Activity {
@@ -99,6 +98,8 @@ public final class MainActivity extends Activity {
     namedPoint = candidate;
     placeName = config().getString("candidate_name", "地图选点");
     placeAddress = config().getString("candidate_address", "");
+    if (!SessionStore.running() && SessionStore.migrateSettings(this))
+      toast("旧模式已移除，已切换为无 Root。点击开始定位后生效。");
     mode =
         LocationMode.preference(
             (SessionStore.running() ? SessionStore.prefs(this) : config()).getString("mode", ""));
@@ -604,8 +605,7 @@ public final class MainActivity extends Activity {
     boolean stalled = !active && SessionStore.running();
     boolean googlePending = GoogleMockController.get(this).needsCleanup();
     boolean systemPending = !p.getStringSet("owned", Set.of()).isEmpty();
-    boolean exampleTest = active && SessionStore.trialUsesExample;
-    boolean dirty = active && !exampleTest && !candidate.near(SessionStore.point(this));
+    boolean dirty = active && !candidate.near(SessionStore.point(this));
     if (!candidate.near(namedPoint)) {
       placeName = "地图选点";
       placeAddress = "";
@@ -627,7 +627,6 @@ public final class MainActivity extends Activity {
             ? "Root 未连接 ▾"
             : switch (mode) {
               case ROOT -> "仅 Root 模块 ▾";
-              case ROOT_COMPAT -> "Root 兼容 ▾";
               case MOCK -> "无 Root 模式 ▾";
             });
     modeButton.setEnabled(!active && !stalled);
@@ -642,7 +641,6 @@ public final class MainActivity extends Activity {
     stop.setAlpha(stop.isEnabled() ? 1f : .45f);
     String message;
     if (stalled) message = "定位更新中断，请检查后台运行权限，或点停止后重试";
-    else if (exampleTest) message = "临时测试点 · " + CompatibilityDialog.EXAMPLE_NAME + " · 首页选点保留";
     else if (active && dirty) message = "新位置待应用 · 运行中：" + format(SessionStore.point(this));
     else if (active && mode == LocationMode.ROOT) {
       message =
@@ -666,8 +664,6 @@ public final class MainActivity extends Activity {
       message = SessionStore.periodic(now) ? "支持定时更新 · 无需模拟位置授权" : "等待定位请求 · 无需模拟位置授权";
     } else
       message = p.getString("error", "").isBlank() ? "拖动地图或搜索地点，准备好后开始" : p.getString("error", "");
-    if (SessionStore.trial != null)
-      message += "\n兼容性测试 · 剩余 " + SessionStore.trial.remainingSeconds(now) + " 秒，结束自动停止";
     status.setText(message);
   }
 
@@ -772,12 +768,7 @@ public final class MainActivity extends Activity {
   }
 
   private void startLocation() {
-    startLocation(0, candidate, false);
-  }
-
-  private void startLocation(int seconds, Coordinate output, boolean useExample) {
     cancelCurrentLocation();
-    if (seconds != 0 && !DebugOptions.enabled(this)) return;
     if (!SessionStore.modules.allows(mode, SystemClock.elapsedRealtime())) {
       chooseMode();
       return;
@@ -787,11 +778,9 @@ public final class MainActivity extends Activity {
       startForegroundService(
           new Intent(this, LocationSessionService.class)
               .setAction(LocationSessionService.APPLY)
-              .putExtra("lat", output.latitude())
-              .putExtra("lon", output.longitude())
+              .putExtra("lat", candidate.latitude())
+              .putExtra("lon", candidate.longitude())
               .putExtra("mode", mode.id)
-              .putExtra("test_seconds", seconds)
-              .putExtra("test_example", useExample)
               .putExtra("source_isolation", config().getBoolean("source_isolation", true)));
       handler.postDelayed(this::renderStatus, 300);
     } catch (Exception e) {
@@ -844,25 +833,13 @@ public final class MainActivity extends Activity {
       String channels = String.join(" / ", new TreeSet<>(p.getStringSet("owned", Set.of())));
       String warning = p.getString("provider_warning", "");
       long gap = SessionStore.longestGap();
-      String summary =
-          (active ? "系统模拟 · " + channels : "系统模拟未运行")
-              + (active && !warning.isBlank() ? "\n" + warning : "")
-              + "\n"
-              + GoogleMockController.get(this).status()
-              + (active && !SessionStore.screenStatus.isEmpty()
-                  ? "\n" + SessionStore.screenStatus
-                  : "")
-              + (active && gap > 0
-                  ? String.format(Locale.ROOT, "\n本次最长更新间隔 %.1f 秒", gap / 1000.0)
-                  : "")
-              + (active && gap > 3500 ? "\n更新出现中断，请查看定点的后台运行权限。" : "");
-      if (mode == LocationMode.MOCK) return summary;
-      return summary
-          + "\n\nRoot 兼容 · 系统模拟保留原始标记。模块断开后自动停止。"
-          + "\n应用模块只参与已支持的高德 SDK 适配。QQ 预览请点右下角准星刷新。"
+      return (active ? "系统模拟 · " + channels : "系统模拟未运行")
+          + (active && !warning.isBlank() ? "\n" + warning : "")
           + "\n"
-          + clientInfo()
-          + (active ? "\n高德 SDK 回调 / 缓存适配：" + p.getLong("sdk_rewrites", 0) + " 次" : "");
+          + GoogleMockController.get(this).status()
+          + (active && !SessionStore.screenStatus.isEmpty() ? "\n" + SessionStore.screenStatus : "")
+          + (active && gap > 0 ? String.format(Locale.ROOT, "\n本次最长更新间隔 %.1f 秒", gap / 1000.0) : "")
+          + (active && gap > 3500 ? "\n更新出现中断，请查看定点的后台运行权限。" : "");
     }
     boolean connected =
         SessionStore.modules.state(SystemClock.elapsedRealtime()) == RootAvailability.State.SYSTEM;
@@ -941,36 +918,17 @@ public final class MainActivity extends Activity {
         (v, value) -> config().edit().putBoolean(ScreenOffGuard.OPTION, value).apply());
     content.addView(settingNote("仅在定位运行时生效，可能增加耗电。停止定位后可更改。"));
     CheckBox debug = setting(content, "Debug", DebugOptions.enabled(this));
-    content.addView(settingNote("开启后可查看运行日志、诊断定位和导出统计。关闭会结束限时测试、清除诊断记录，保留普通模拟。"));
+    content.addView(settingNote("开启后可查看定位回调、运行日志和诊断统计。关闭会清除诊断记录，不影响定位。"));
     LinearLayout tools = column();
     content.addView(tools);
     tools.setVisibility(debug.isChecked() ? View.VISIBLE : View.GONE);
     debug.setOnCheckedChangeListener(
         (v, enabled) -> {
           SessionProvider.setDebug(this, enabled);
-          if (!enabled) {
-            stopService(new Intent(this, TimedProbeService.class));
-            if (SessionStore.trial != null) stopSession();
-          }
           tools.setVisibility(enabled ? View.VISIBLE : View.GONE);
           hold.setEnabled(!SessionStore.running());
           renderStatus();
         });
-    Button compatibility = button("兼容性测试");
-    compatibility.setOnClickListener(
-        v -> {
-          dialog.dismiss();
-          if (DebugOptions.enabled(this))
-            new CompatibilityDialog(this, ui)
-                .show(
-                    config(),
-                    candidate,
-                    mode == LocationMode.ROOT,
-                    this::startLocation,
-                    this::stopSession,
-                    this::openTarget);
-        });
-    tools.addView(compatibility);
     Button probe = button("内置诊断与运行日志");
     probe.setOnClickListener(
         v -> {
@@ -981,7 +939,7 @@ public final class MainActivity extends Activity {
     Button export = button("导出诊断统计");
     export.setOnClickListener(v -> DebugReport.request(this));
     tools.addView(export);
-    tools.addView(settingNote("导出仅包含版本、模式和测试统计，不含坐标、应用列表或密钥。"));
+    tools.addView(settingNote("导出只含版本、模式和运行统计，不含坐标、应用列表或密钥。"));
     content.addView(settingNote("定点 " + BuildConfig.VERSION_NAME));
     dialog.show();
     ui.styleDialog(dialog);
@@ -1016,15 +974,15 @@ public final class MainActivity extends Activity {
         .setMessage(
             "默认显示和输入国内常用的 GCJ-02，经度在前，纬度在后。点坐标行可切换百度 BD-09 或 WGS84。切换不会移动地图或修改正在输出的位置。中国大陆以外请使用"
                 + " WGS84。坐标转换存在误差。\n\n"
-                + "无 Root 和 Root 兼容都需选择定点为模拟位置应用。找不到入口时，可在权限检查页查看 ADB"
-                + " 方法。系统保留模拟标记，部分应用可能不采用。可在「设置」调整熄屏更新，开启 Debug 后可查看兼容性测试。\n\n"
+                + "无 Root 模式需要选择定点为模拟位置应用。找不到入口时，可在权限检查页查看 ADB"
+                + " 方法。系统保留模拟标记，部分应用可能不采用。可在「设置」调整熄屏更新，开启 Debug 后可查看定位回调。\n\n"
                 + "免 Key 地图由 OpenFreeMap 提供，数据来自 OpenStreetMap /"
                 + " OpenMapTiles；加载地图会向服务方请求当前浏览区域。\n\n"
                 + "多源搜索查询系统、Photon、城镇地名和已配置密钥的高德、百度、腾讯地图。密钥在本机加密保存。点搜索后才提交关键词和指定城市，不附加手机定位。\n\n"
                 + "分享地点到定点只预填内容。点击解析高德短链会向高德请求地点信息。\n\n"
                 + "收藏和最近选择均保存在本机。收藏夹可直接获取当前位置，清空最近选择会保留收藏。\n\n"
                 + "仅 Root 模块向有效请求定时提供测试位置。系统不支持时会主动请求定位，可能增加耗电。系统定位需要在 LSPosed / Vector"
-                + " 勾选系统框架并重启，应用内适配需要勾选相应应用。Root 兼容保留系统模拟，模块只参与支持的高德 SDK 适配。\n\n"
+                + " 勾选系统框架并重启，应用内适配需要勾选相应应用。\n\n"
                 + "本应用不上传模拟坐标日志。启用模块时，同一用户的普通应用可读取所选测试坐标。停止后外部读取不返回历史坐标，且不会自动恢复运行。")
         .setNeutralButton(
             "地图数据来源",
@@ -1074,7 +1032,6 @@ public final class MainActivity extends Activity {
     super.onResume();
     AccessChecks.refreshGrants(this);
     resumed = true;
-    SessionStore.homeVisible = true;
     favorites = library.favorites();
     if (libreView != null) libreView.onResume();
     handler.post(refresh);
@@ -1087,7 +1044,6 @@ public final class MainActivity extends Activity {
   @Override
   protected void onPause() {
     resumed = false;
-    SessionStore.homeVisible = false;
     cancelCurrentLocation();
     handler.removeCallbacks(refresh);
     saveCandidate();

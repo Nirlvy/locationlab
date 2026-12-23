@@ -1,9 +1,8 @@
 package dev.nirlvy.locationlab.core;
 
-/** Stable values shared by saved preferences, the service and signed diagnostics. */
+/** Stable values shared by saved preferences, the service and in-app diagnostics. */
 public enum LocationMode {
   MOCK("mock", true, false),
-  ROOT_COMPAT("root_compat", true, true),
   ROOT("root", false, true);
 
   public final String id;

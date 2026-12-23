@@ -74,7 +74,7 @@ public final class AccessDialog {
         () -> AccessChecks.open(activity, new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)));
     if (controller) {
       row(
-          "模拟位置应用 · 无 Root 和 Root 兼容必需",
+          "模拟位置应用 · 无 Root 模式需要",
           () -> {
             boolean selected = AccessChecks.mockAllowed(activity);
             return (selected ? "已选择定点" : "未选择定点")
@@ -104,10 +104,7 @@ public final class AccessDialog {
                       .getSystemService(PowerManager.class)
                       .isIgnoringBatteryOptimizations(activity.getPackageName());
               String power = restricted ? "系统限制后台活动" : (exempt ? "已豁免标准电池优化" : "标准电池优化生效中");
-              return power
-                  + (controller
-                      ? "。切到后台后定位停更，可在应用耗电管理里允许定点后台运行。"
-                      : "。限时后台验证若出现回调空档，可在应用耗电管理里检查定点的后台运行设置。");
+              return power + "。切到后台后定位停更，可在应用耗电管理里允许定点后台运行。";
             },
         "电池优化设置",
             () ->
@@ -127,8 +124,7 @@ public final class AccessDialog {
             ? mockMode.get()
                 ? "部分手机在模拟期间会提示「定位功能不可用」。可在首页点「核对模拟位置」查看系统结果，再到地图点「我的位置」核对。"
                 : "Root 模式使用 LSPosed / Vector。系统定位通常只需勾选系统框架并重启，独立 SDK 的应用内适配需要额外勾选相应应用，再重开该应用。"
-            : "isMock=false 只表示该字段为"
-                + " false；确认替换效果还需要模块报告与坐标一致。普通读取在离开界面时结束。限时后台验证从前台手动开启，跟随本次测试停止，无需始终允许定位。");
+            : "isMock=false 只表示该字段为" + " false，请同时核对坐标和数据时间。离开界面会结束读取。");
     note.setPadding(0, padding / 2, 0, padding / 2);
     content.addView(note);
     dialog =

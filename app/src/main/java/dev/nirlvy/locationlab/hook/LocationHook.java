@@ -16,10 +16,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** App-scoped Android Location callbacks and objects; optional local source isolation. */
 public final class LocationHook implements IXposedHookLoadPackage {
-  private record Snapshot(
-      boolean active, double lat, double lon, long beat, boolean isolate, boolean sdkOnly) {}
+  private record Snapshot(boolean active, double lat, double lon, long beat, boolean isolate) {}
 
-  private static final Snapshot OFF = new Snapshot(false, 0, 0, 0, false, false);
+  private static final Snapshot OFF = new Snapshot(false, 0, 0, 0, false);
   private static volatile Snapshot snapshot = OFF;
   private static volatile boolean debug;
 
@@ -39,7 +38,7 @@ public final class LocationHook implements IXposedHookLoadPackage {
 
   static Coordinate selectedPoint() {
     Snapshot s = snapshot;
-    return Lease.alive(s.active || s.sdkOnly, s.beat, SystemClock.elapsedRealtime(), 3500)
+    return Lease.alive(s.active, s.beat, SystemClock.elapsedRealtime(), 3500)
         ? new Coordinate(s.lat, s.lon)
         : null;
   }
@@ -52,10 +51,9 @@ public final class LocationHook implements IXposedHookLoadPackage {
   private static void readSession(Context app) {
     try {
       Bundle extras = new Bundle();
-      extras.putBoolean("supports_sdk_only", true);
       extras.putString("module_version", dev.nirlvy.locationlab.BuildConfig.VERSION_NAME);
-      extras.putInt("sdk_routes", AmapSdkHook.routes());
       if (debug) {
+        extras.putInt("sdk_routes", AmapSdkHook.routes());
         extras.putBoolean("used", used.getAndSet(false));
         extras.putInt("callbacks", callbacks.getAndSet(0));
         extras.putInt("objects", objects.getAndSet(0));
@@ -75,8 +73,7 @@ public final class LocationHook implements IXposedHookLoadPackage {
                   b.getDouble("lat"),
                   b.getDouble("lon"),
                   b.getLong("beat"),
-                  b.getBoolean("source_isolation", false),
-                  b.getBoolean("sdk_only", false));
+                  b.getBoolean("source_isolation", false));
     } catch (Exception e) {
       debug = false;
       AmapSdkHook.clearReport();

@@ -5,7 +5,6 @@ import android.content.SharedPreferences;
 import android.os.SystemClock;
 import dev.nirlvy.locationlab.access.DebugOptions;
 import dev.nirlvy.locationlab.core.Coordinate;
-import dev.nirlvy.locationlab.core.DeliveryCheck;
 import dev.nirlvy.locationlab.core.LocationMode;
 import dev.nirlvy.locationlab.core.ModuleClients;
 import dev.nirlvy.locationlab.core.RootAvailability;
@@ -17,8 +16,6 @@ public final class SessionStore {
   private static volatile long beat, longestGap;
 
   // Main-thread state is shared only by the local service and its UI.
-  static boolean homeVisible, trialUsesExample;
-  static volatile DeliveryCheck trial;
   static volatile ModuleClients clients = new ModuleClients();
   static String screenStatus = "";
   static RootUpdates rootUpdates;
@@ -53,18 +50,29 @@ public final class SessionStore {
     };
   }
 
-  static void clearDiagnostics(Context context, boolean clearReports) {
+  /** Retire the old hybrid preference without starting a session or moving the saved point. */
+  static boolean migrateSettings(Context context) {
+    var config = context.getSharedPreferences("config", Context.MODE_PRIVATE);
+    boolean retired = "root_compat".equals(config.getString("mode", ""));
+    if (retired) config.edit().putString("mode", LocationMode.MOCK.id).apply();
+    var session = prefs(context);
+    if ("root_compat".equals(session.getString("mode", ""))) session.edit().remove("mode").apply();
+    if (session.contains("last_delivery_check"))
+      session.edit().remove("last_delivery_check").apply();
+    var probe = context.getSharedPreferences("probe", Context.MODE_PRIVATE);
+    if (probe.contains("summary")) probe.edit().remove("summary").apply();
+    return retired;
+  }
+
+  static void clearDiagnostics(Context context) {
     clients = new ModuleClients();
     var prefs = prefs(context);
     var edit = prefs.edit().remove("periodic_count");
-    if (clearReports) edit.remove(CompatibilityTrial.REPORT);
     for (String key : prefs.getAll().keySet()) {
       if (key.startsWith("hook_") || key.startsWith("sdk_") || key.startsWith("system_"))
         edit.remove(key);
     }
     edit.apply();
-    if (clearReports)
-      context.getSharedPreferences("probe", Context.MODE_PRIVATE).edit().remove("summary").apply();
   }
 
   public static SharedPreferences prefs(Context c) {
@@ -103,7 +111,7 @@ public final class SessionStore {
   public static void update(Context c, Coordinate point, LocationMode mode, boolean isolate) {
     if (!running()) {
       longestGap = 0;
-      if (DebugOptions.enabled(c)) clearDiagnostics(c, false);
+      if (DebugOptions.enabled(c)) clearDiagnostics(c);
       prefs(c).edit().putLong("started", SystemClock.elapsedRealtime()).apply();
     }
     prefs(c)

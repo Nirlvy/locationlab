@@ -316,65 +316,33 @@ public class SearchScreenTest {
   }
 
   @Test
-  public void temporaryExampleOnlyAffectsExplicitlySelectedTestAndPreservesCandidate() {
+  public void retiringCompatibilityKeepsThePointAndDoesNotStartASession() {
     try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class).setup()) {
       var activity = ctrl.get();
-      var prefs = activity.getSharedPreferences("config", Context.MODE_PRIVATE);
-      var chosen = new Coordinate(31.237, 121.487);
-      prefs
+      var config = activity.getSharedPreferences("config", Context.MODE_PRIVATE);
+      config
           .edit()
-          .putLong("candidate_lat", Double.doubleToLongBits(chosen.latitude()))
-          .putLong("candidate_lon", Double.doubleToLongBits(chosen.longitude()))
-          .commit();
-      var before = prefs.getAll();
-      var screen =
-          new CompatibilityDialog(activity, new dev.nirlvy.locationlab.access.UiKit(activity));
-      var points = new java.util.ArrayList<Coordinate>();
-      var durations = new java.util.ArrayList<Integer>();
-      var exampleChoices = new java.util.ArrayList<Boolean>();
-      CompatibilityDialog.StartTest run =
-          (seconds, point, example) -> {
-            exampleChoices.add(example);
-            points.add(point);
-            durations.add(seconds);
-          };
-      for (boolean useExample : new boolean[] {true, false}) {
-        screen.show(prefs, chosen, false, run, () -> {}, () -> {});
-        Window panel = dialog().getWindow();
-        var sample = (CheckBox) label(panel, "临时测试点 · 北京体育大学西门");
-        assertFalse(sample.isChecked());
-        if (useExample) sample.performClick();
-        label(panel, useExample ? "测试 3 分钟" : "测试 1 分钟").performClick();
-        idle();
-      }
-      assertEquals(java.util.List.of(true, false), exampleChoices);
-      assertEquals(java.util.List.of(180, 60), durations);
-      assertEquals("116.314179, 40.023595", CoordinateSystem.GCJ02.format(points.get(0)));
-      assertEquals(chosen, points.get(1));
-      assertEquals(before, prefs.getAll());
-    }
-  }
-
-  @Test
-  public void manualSelectionAtExampleCoordinatesIsStillAnOrdinaryTest() {
-    try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class).setup()) {
-      var activity = ctrl.get();
-      var screen =
-          new CompatibilityDialog(activity, new dev.nirlvy.locationlab.access.UiKit(activity));
-      var flags = new java.util.ArrayList<Boolean>();
-      screen.show(
-          activity.getSharedPreferences("config", Context.MODE_PRIVATE),
-          CompatibilityDialog.EXAMPLE,
-          false,
-          (seconds, point, example) -> {
-            assertEquals(CompatibilityDialog.EXAMPLE, point);
-            flags.add(example);
-          },
-          () -> {},
-          () -> {});
-      label(dialog().getWindow(), "测试 1 分钟").performClick();
-      idle();
-      assertEquals(java.util.List.of(false), flags);
+          .putString("mode", "root_compat")
+          .putLong("candidate_lat", 12345L)
+          .putString("favorites", "kept")
+          .apply();
+      var previous = SessionStore.prefs(activity);
+      previous
+          .edit()
+          .putString("mode", "root_compat")
+          .putString("last_delivery_check", "old report")
+          .apply();
+      assertTrue(SessionStore.migrateSettings(activity));
+      assertFalse(SessionStore.migrateSettings(activity));
+      assertEquals("mock", config.getString("mode", ""));
+      assertEquals(12345L, config.getLong("candidate_lat", 0));
+      assertEquals("kept", config.getString("favorites", ""));
+      assertFalse(previous.contains("last_delivery_check"));
+      assertFalse(previous.contains("mode"));
+      assertFalse(SessionStore.running());
+      config.edit().putString("mode", "root").apply();
+      assertFalse(SessionStore.migrateSettings(activity));
+      assertEquals("root", config.getString("mode", ""));
     }
   }
 
@@ -407,17 +375,18 @@ public class SearchScreenTest {
               selected::add);
       var window = dialog().getWindow();
       var pure = (RadioButton) label(window, "仅 Root 模块 · 无需模拟位置授权");
-      var compat = label(window, "Root 兼容 · 系统模拟 + SDK 适配");
+      assertNull(
+          find(
+              window.getDecorView(),
+              v -> v instanceof TextView t && t.getText().toString().contains("Root 兼容")));
       assertFalse(pure.isEnabled());
       assertFalse(pure.isChecked());
-      assertFalse(compat.isEnabled());
       var mock = label(window, "无 Root · 系统模拟");
       assertTrue(mock.isEnabled());
       long now = android.os.SystemClock.elapsedRealtime();
       SessionStore.modules.system(now, BuildConfig.VERSION_NAME, 1, false);
       panel.refresh();
       assertTrue(pure.isEnabled());
-      assertTrue(compat.isEnabled());
       SessionStore.modules.system(now, BuildConfig.VERSION_NAME, 0, false);
       pure.performClick();
       assertTrue(selected.isEmpty());
@@ -441,17 +410,15 @@ public class SearchScreenTest {
           .putString("mode", "mock")
           .putLong("lat", 987654321L)
           .putLong("hook_callbacks", 7)
-          .putString(CompatibilityTrial.REPORT, "test summary")
           .apply();
       String report = DebugReport.summary(context);
-      assertTrue(report.contains("test summary"));
+      assertTrue(report.contains("应用回调 7"));
       assertFalse(report.contains("private.app"));
       assertFalse(report.contains("987654321"));
       assertFalse(report.contains("123456789"));
       SessionProvider.setDebug(context, false);
       assertFalse(prefs.contains("sdk_last_package"));
       assertFalse(prefs.contains("hook_callbacks"));
-      assertFalse(prefs.contains(CompatibilityTrial.REPORT));
       assertEquals(987654321L, prefs.getLong("lat", 0));
       assertEquals("", DebugReport.summary(context));
     }

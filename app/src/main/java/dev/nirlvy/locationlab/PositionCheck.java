@@ -2,8 +2,12 @@ package dev.nirlvy.locationlab;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.location.Location;
 import android.location.LocationManager;
+import android.os.SystemClock;
+import dev.nirlvy.locationlab.access.LocationSources;
 import dev.nirlvy.locationlab.access.UiKit;
+import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.DeliveryCheck;
 import dev.nirlvy.locationlab.core.LocationMode;
 import java.util.Set;
@@ -16,6 +20,25 @@ final class PositionCheck {
   static final String NOTICE =
       "模拟期间，部分手机会提示「正在使用模拟位置 · 定位功能不可用」。这是系统定位服务的提醒。可核对下方结果，再到地图点「我的位置」确认实际显示。";
 
+  private static DeliveryCheck.Result read(
+      LocationManager manager, String source, long applied, Coordinate target) {
+    try {
+      Location fix = manager.getLastKnownLocation(source);
+      if (fix == null) return DeliveryCheck.Result.MISSING;
+      float[] distance = new float[1];
+      Location.distanceBetween(
+          target.latitude(), target.longitude(), fix.getLatitude(), fix.getLongitude(), distance);
+      return DeliveryCheck.classify(
+          SystemClock.elapsedRealtime(),
+          applied,
+          fix.getElapsedRealtimeNanos() / 1_000_000,
+          LocationSources.mock(fix),
+          distance[0]);
+    } catch (SecurityException | IllegalArgumentException unavailable) {
+      return DeliveryCheck.Result.MISSING;
+    }
+  }
+
   static String result(Activity activity) {
     var prefs = SessionStore.prefs(activity);
     if (!SessionStore.active(activity) || !LocationMode.hasMockOutput(prefs.getString("mode", "")))
@@ -27,7 +50,7 @@ final class PositionCheck {
     StringBuilder lines = new StringBuilder();
     int matches = 0;
     for (String source : sources) {
-      var outcome = CompatibilityTrial.read(manager, source, prefs.getLong("applied", 0), target);
+      var outcome = read(manager, source, prefs.getLong("applied", 0), target);
       if (outcome == DeliveryCheck.Result.MATCH) matches++;
       lines
           .append("\n")

@@ -20,10 +20,9 @@ import java.util.function.Function;
 
 /** Per-recipient copies inside the system location service; never changes the provider's cache. */
 final class SystemLocationHook {
-  private record State(
-      Coordinate point, long beat, int ownerUid, long deadline, Set<Integer> providerUids) {}
+  private record State(Coordinate point, long beat, int ownerUid, Set<Integer> providerUids) {}
 
-  private static final State OFF = new State(null, 0, -1, 0, Set.of());
+  private static final State OFF = new State(null, 0, -1, Set.of());
   private static volatile State state = OFF;
   private static final AtomicBoolean started = new AtomicBoolean();
   private static final AtomicInteger replacements = new AtomicInteger();
@@ -136,9 +135,7 @@ final class SystemLocationHook {
   private static State live() {
     State s = state;
     long now = SystemClock.elapsedRealtime();
-    return Lease.alive(s.point != null, s.beat, now, 3500) && (s.deadline == 0 || now < s.deadline)
-        ? s
-        : null;
+    return Lease.alive(s.point != null, s.beat, now, 3500) ? s : null;
   }
 
   private static boolean eligible(Object manager, Object registration, State s) {
@@ -177,7 +174,6 @@ final class SystemLocationHook {
         new Coordinate(result.getDouble("lat", Double.NaN), result.getDouble("lon", Double.NaN)),
         result.getLong("beat"),
         result.getInt("owner_uid"),
-        result.getLong("trial_deadline"),
         Set.copyOf(excluded));
   }
 

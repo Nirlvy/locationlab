@@ -35,7 +35,6 @@ final class ModeDialog {
       row.setText(
           switch (mode) {
             case MOCK -> "无 Root · 系统模拟";
-            case ROOT_COMPAT -> "Root 兼容 · 系统模拟 + SDK 适配";
             case ROOT -> "仅 Root 模块 · 无需模拟位置授权";
           });
       row.setTextColor(ui.foreground);
@@ -82,7 +81,7 @@ final class ModeDialog {
         (locked ? "停止定位后可切换模式。\n" : "")
             + switch (state) {
               case SYSTEM -> "系统框架已连接。使用系统定位的应用通常无需逐个勾选。应用内 SDK 适配仍需勾选目标应用并重开。";
-              case APP -> "仅应用模块已连接。纯 Root 仅覆盖已接入的应用。Root 兼容还需要系统模拟位置授权。";
+              case APP -> "仅应用模块已连接。纯 Root 仅覆盖已接入的应用。";
               default ->
                   SessionStore.moduleIssue(state)
                       + "。\n如已安装 LSPosed / Vector，请启用定点、勾选系统框架并重启。普通设备请选择无 Root 模式。";

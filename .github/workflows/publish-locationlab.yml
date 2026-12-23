@@ -173,6 +173,13 @@ jobs:
 
           [使用说明](https://github.com/$GH_REPO/blob/$GITHUB_SHA/README.md)
           EOF
+          # Read release notes as text from the exact source revision. Never execute their content.
+          if gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GH_REPO/contents/docs/releases/$APP_VERSION.md?ref=$GITHUB_SHA" \
+            > "$RUNNER_TEMP/changes.md"; then
+            printf '\n' >> "$RUNNER_TEMP/notes.md"
+            cat "$RUNNER_TEMP/changes.md" >> "$RUNNER_TEMP/notes.md"
+          fi
           gh release create "$tag" --target "$GITHUB_SHA" \
             --title "定点 $APP_VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
             "LocationLab-$APP_VERSION.apk"

@@ -11,7 +11,6 @@ public class RootAvailabilityTest {
   public void neverUsesSavedModeOrApplicationClaimsAlone() {
     modules.application(100, "2", false);
     assertFalse(modules.allows(LocationMode.preference("root"), 100));
-    assertFalse(modules.allows(LocationMode.ROOT_COMPAT, 100));
     assertTrue(modules.allows(LocationMode.MOCK, 100));
     assertFalse(modules.allows(null, 100));
     modules.application(110, "1", true);
@@ -23,7 +22,7 @@ public class RootAvailabilityTest {
   }
 
   @Test
-  public void needsUsableCurrentSystemAndExpiresInBothModes() {
+  public void rootExpiresWhileMockRemainsAvailable() {
     modules.system(100, "1", 3, true);
     assertEquals(RootAvailability.State.VERSION_MISMATCH, modules.state(100));
     modules.system(200, "2", 0, false);
@@ -33,11 +32,10 @@ public class RootAvailabilityTest {
     assertFalse(modules.periodic(300));
     modules.system(310, "2", 0, true);
     assertTrue(modules.periodic(4310));
-    for (LocationMode mode : new LocationMode[] {LocationMode.ROOT, LocationMode.ROOT_COMPAT}) {
-      assertFalse(modules.allows(mode, 309));
-      assertTrue(modules.allows(mode, 4310));
-      assertFalse(modules.allows(mode, 4311));
-    }
+    assertFalse(modules.allows(LocationMode.ROOT, 309));
+    assertTrue(modules.allows(LocationMode.ROOT, 4310));
+    assertFalse(modules.allows(LocationMode.ROOT, 4311));
+    assertTrue(modules.allows(LocationMode.MOCK, 4311));
     assertFalse(modules.periodic(4311));
   }
 }

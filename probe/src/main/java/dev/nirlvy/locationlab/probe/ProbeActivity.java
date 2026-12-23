@@ -2,7 +2,6 @@ package dev.nirlvy.locationlab.probe;
 
 import android.app.Activity;
 import android.content.Context;
-import android.content.Intent;
 import android.location.*;
 import android.net.Uri;
 import android.os.*;
@@ -26,8 +25,7 @@ public final class ProbeActivity extends Activity {
   private TextView output, permissions, session, readStatus, providerSummary;
   private final Map<String, Location> latest = new LinkedHashMap<>();
   private final Map<String, Integer> counts = new LinkedHashMap<>();
-  private Button timed, manual, stopManual;
-  private TextView trialReport;
+  private Button manual, stopManual;
   private ProbeStream stream;
   private AccessDialog accessDialog;
   private boolean reading, resumed, diagnosing;
@@ -112,13 +110,6 @@ public final class ProbeActivity extends Activity {
     stopManual = button("停止读取", () -> stopReading("已停止读取"));
     actions.addView(stopManual, new LinearLayout.LayoutParams(0, -2, 1));
     content.addView(actions);
-    timed = button("限时后台验证", this::toggleTrial);
-    timed.setVisibility(View.GONE);
-    content.addView(timed);
-    trialReport = label("", 12);
-    trialReport.setTextIsSelectable(true);
-    trialReport.setVisibility(View.GONE);
-    content.addView(trialReport);
     readStatus = label("尚未开始读取", 13);
     content.addView(readStatus);
     providerSummary = label("", 13);
@@ -130,34 +121,6 @@ public final class ProbeActivity extends Activity {
     ui.window(this, window, false);
   }
 
-  private boolean trialAvailable(long now) {
-    return sessionLive(now)
-        && LocationMode.hasMockOutput(diagnosis.getString("mode"))
-        && diagnosis.getLong("trial_deadline") > now;
-  }
-
-  private void toggleTrial() {
-    Intent service = new Intent(this, TimedProbeService.class);
-    if (TimedProbeService.active()) {
-      stopService(service);
-      return;
-    }
-    if (!trialAvailable(SystemClock.elapsedRealtime())) return;
-    if (!AccessChecks.read(this).ready(false)) {
-      accessDialog.show();
-      return;
-    }
-    if (reading) stopReading("已切换到后台验证");
-    try {
-      startForegroundService(
-          service
-              .putExtra("trial_deadline", diagnosis.getLong("trial_deadline"))
-              .putExtra("applied", diagnosis.getLong("applied")));
-    } catch (RuntimeException failure) {
-      Toast.makeText(this, "无法启动验证，请检查定位权限和测试剩余时间", Toast.LENGTH_LONG).show();
-    }
-  }
-
   private boolean pureRoot() {
     return diagnosis != null
         && diagnosis.getBoolean("session_active")
@@ -165,10 +128,7 @@ public final class ProbeActivity extends Activity {
   }
 
   private void read() {
-    if (TimedProbeService.active()
-        || !DebugOptions.enabled(this)
-        || pureRoot()
-        || diagnosis == null) return;
+    if (!DebugOptions.enabled(this) || pureRoot() || diagnosis == null) return;
     if (!AccessChecks.read(this).ready(false)) {
       accessDialog.show();
       return;
@@ -238,22 +198,9 @@ public final class ProbeActivity extends Activity {
     session.setText(diagnosticText());
     StringBuilder summary = new StringBuilder();
     long now = SystemClock.elapsedRealtime();
-    boolean background = TimedProbeService.active();
-    boolean available = trialAvailable(now);
-    timed.setVisibility(background || available ? View.VISIBLE : View.GONE);
-    timed.setText(background ? "停止后台验证" : "限时后台验证");
     if (reading && pureRoot()) stopReading("纯 Root 请在其他应用核对");
-    manual.setEnabled(!background && diagnosis != null && !pureRoot());
-    stopManual.setEnabled(!background);
-    readStatus.setVisibility(background ? View.GONE : View.VISIBLE);
-    providerSummary.setVisibility(background ? View.GONE : View.VISIBLE);
-    output.setVisibility(background ? View.GONE : View.VISIBLE);
-    String report = TimedProbeService.report(this);
-    boolean showReport = !report.isEmpty() && !reading;
-    trialReport.setVisibility(showReport ? View.VISIBLE : View.GONE);
-    if (showReport)
-      trialReport.setText(
-          getString(R.string.verification_summary, background ? "验证中" : "上次验证", report));
+    manual.setEnabled(diagnosis != null && !pureRoot());
+    stopManual.setEnabled(reading);
     for (String name : channels) {
       Location fix = latest.get(name);
       if (fix == null) {
@@ -349,7 +296,7 @@ public final class ProbeActivity extends Activity {
                 ? AccessChecks.moduleText(
                     ModuleState.from(
                         true, diagnosis.getLong("hook_seen"), diagnosis.getLong("hook_used"), now))
-                : mode == LocationMode.ROOT_COMPAT ? "Root 兼容 · 正在输出系统模拟位置" : "定点正在输出无 Root 模拟位置";
+                : "定点正在输出无 Root 模拟位置";
     if (root) return state + "\n纯 Root 模式会排除定点自身，请用其他应用核对定位。";
     if (!root && !diagnosis.getString("provider_warning", "").isBlank())
       state += "\n" + diagnosis.getString("provider_warning");

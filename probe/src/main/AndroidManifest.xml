@@ -5,8 +5,5 @@
     <application>
         <activity android:name="dev.nirlvy.locationlab.probe.ProbeActivity"
             android:theme="@style/ProbeTheme" android:exported="false" />
-        <service android:name="dev.nirlvy.locationlab.probe.TimedProbeService"
-            android:exported="false" android:foregroundServiceType="location"
-            android:stopWithTask="true" />
     </application>
 </manifest>

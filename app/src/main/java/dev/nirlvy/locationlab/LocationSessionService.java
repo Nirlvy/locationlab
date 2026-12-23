@@ -8,7 +8,6 @@ import android.location.*;
 import android.location.provider.ProviderProperties;
 import android.os.*;
 import dev.nirlvy.locationlab.access.AccessChecks;
-import dev.nirlvy.locationlab.access.DebugOptions;
 import dev.nirlvy.locationlab.access.LocationSources;
 import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.LocationMode;
@@ -26,7 +25,6 @@ public final class LocationSessionService extends Service {
   private GoogleMockController google;
   private ScreenOffGuard screen;
   private RootLocationRequests rootRequests;
-  private CompatibilityTrial trial;
   private long wallTime, elapsedNanos, nextProviderCheck;
   private final BroadcastReceiver display =
       new BroadcastReceiver() {
@@ -45,12 +43,10 @@ public final class LocationSessionService extends Service {
     screen = guard;
   }
 
-  private boolean updateScreen(long now) {
+  private void updateScreen(long now) {
     boolean interactive = screen.isInteractive();
-    if (trial != null) trial.observeScreen(now, interactive);
     screen.update(interactive, now);
     SessionStore.screenStatus = screen.status();
-    return interactive;
   }
 
   private void beginFrame() {
@@ -65,20 +61,14 @@ public final class LocationSessionService extends Service {
           long next = SystemClock.uptimeMillis() + mode.intervalMillis();
           try {
             long now = SystemClock.elapsedRealtime();
-            if (trial != null
-                && (trial.expired(now) || !DebugOptions.enabled(LocationSessionService.this))) {
-              finish("");
-              return;
-            }
             if (!AccessChecks.granted(
                 LocationSessionService.this, Manifest.permission.ACCESS_FINE_LOCATION))
               throw new IllegalStateException("精确位置授权已撤销，请重新授权");
             if (!manager.isLocationEnabled()) throw new IllegalStateException("系统定位已关闭，模拟已停止");
             if (!SessionStore.modules.allows(mode, now))
               throw new IllegalStateException("Root 模块连接已断开，请检查作用域后重试");
-            boolean interactive = updateScreen(now);
+            updateScreen(now);
             if (mode.usesMock) {
-              if (trial != null) trial.sample(now, interactive, point);
               boolean checkProviders = now >= nextProviderCheck;
               if (checkProviders) nextProviderCheck = now + 5000;
               beginFrame();
@@ -131,9 +121,6 @@ public final class LocationSessionService extends Service {
         throw new SecurityException("请在权限检查中允许精确位置");
       if (!running && providers.needsCleanup())
         throw new IllegalStateException("上次模拟尚未清理，请恢复模拟位置授权后点停止");
-      int seconds = intent.getIntExtra("test_seconds", 0);
-      boolean timed = trial != null || seconds != 0;
-      if (timed && !DebugOptions.enabled(this)) throw new IllegalStateException("限时测试需要开启 Debug");
       NotificationManager nm = getSystemService(NotificationManager.class);
       nm.createNotificationChannel(
           new NotificationChannel("simulation", "定位模拟", NotificationManager.IMPORTANCE_LOW));
@@ -152,12 +139,8 @@ public final class LocationSessionService extends Service {
       Notification n =
           new Notification.Builder(this, "simulation")
               .setSmallIcon(R.drawable.ic_location)
-              .setContentTitle(
-                  timed ? "定点正在测试兼容性" : requestedMode.usesMock ? "定点正在模拟位置" : "定点的 Root 模块正在运行")
-              .setContentText(
-                  timed
-                      ? "计时结束自动停止，也可随时停止"
-                      : requestedMode.usesMock ? "点此核对模拟位置，停止后恢复系统定位" : "点击返回，可随时停止定位模拟")
+              .setContentTitle(requestedMode.usesMock ? "定点正在模拟位置" : "定点的 Root 模块正在运行")
+              .setContentText(requestedMode.usesMock ? "点此核对模拟位置，停止后恢复系统定位" : "点击返回，可随时停止定位模拟")
               .setContentIntent(open)
               .setOngoing(true)
               .addAction(new Notification.Action.Builder(null, "停止", stop).build())
@@ -178,15 +161,6 @@ public final class LocationSessionService extends Service {
           rootRequests = new RootLocationRequests(manager, SessionStore.rootUpdates);
         }
         startScreenGuard();
-        if (seconds != 0)
-          trial =
-              new CompatibilityTrial(
-                  this,
-                  seconds,
-                  intent.getBooleanExtra("test_example", false),
-                  new ArrayList<>(
-                      new TreeSet<>(SessionStore.prefs(this).getStringSet("owned", Set.of()))),
-                  () -> finish(""));
       }
       mode = requestedMode;
       SessionStore.update(this, point, mode, intent.getBooleanExtra("source_isolation", false));
@@ -279,10 +253,6 @@ public final class LocationSessionService extends Service {
       unregisterReceiver(display);
       SessionStore.screenStatus = screen.status();
       screen = null;
-    }
-    if (trial != null) {
-      trial.end();
-      trial = null;
     }
     if (rootRequests != null) {
       rootRequests.stop();

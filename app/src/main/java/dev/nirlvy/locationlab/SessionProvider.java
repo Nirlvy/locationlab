@@ -31,7 +31,7 @@ public final class SessionProvider extends ContentProvider {
 
   static synchronized void setDebug(android.content.Context context, boolean enabled) {
     DebugOptions.setEnabled(context, enabled);
-    if (!enabled) SessionStore.clearDiagnostics(context, true);
+    if (!enabled) SessionStore.clearDiagnostics(context);
   }
 
   private Bundle read(String method, Bundle extras) {
@@ -67,20 +67,11 @@ public final class SessionProvider extends ContentProvider {
     }
     boolean current = report && BuildConfig.VERSION_NAME.equals(extras.getString("module_version"));
     boolean active = live && mode == LocationMode.ROOT && current;
-    boolean appReport =
-        live && mode != null && mode.usesModule && current && !system && caller != owner;
-    // System mock providers own Android fixes in compatibility mode. Older modules consume
-    // only "active" and must leave those fixes alone, including their platform mock flag.
-    boolean sdkOnly =
-        appReport
-            && mode == LocationMode.ROOT_COMPAT
-            && extras.getBoolean("supports_sdk_only", false)
-            && extras.getInt("sdk_routes", 0) > 0;
-    boolean collect = debug && live && current && mode != null && mode.usesModule;
+    boolean collect = debug && active;
     if (collect && system) {
-      int count = active ? Math.max(0, extras.getInt("system_replacements", 0)) : 0;
+      int count = Math.max(0, extras.getInt("system_replacements", 0));
       int accepted =
-          active && extras.getLong("periodic_session", -1) == p.getLong("started", 0)
+          extras.getLong("periodic_session", -1) == p.getLong("started", 0)
               ? Math.max(0, extras.getInt("periodic_count", 0))
               : 0;
       var edit =
@@ -94,7 +85,7 @@ public final class SessionProvider extends ContentProvider {
               .putLong("periodic_count", p.getLong("periodic_count", 0) + accepted);
       if (count > 0 || accepted > 0) edit.putLong("system_used", SystemClock.elapsedRealtime());
       edit.apply();
-    } else if (collect && appReport) {
+    } else if (collect && caller != owner) {
       var edit = p.edit().putLong("hook_seen", SystemClock.elapsedRealtime());
       var isolatedClients =
           new HashSet<>(p.getStringSet("hook_isolated_clients", java.util.Set.of()));
@@ -103,7 +94,7 @@ public final class SessionProvider extends ContentProvider {
         isolatedClients.add(callerPackage);
       else isolatedClients.remove(callerPackage);
       edit.putStringSet("hook_isolated_clients", isolatedClients);
-      if (active && extras.getBoolean("used", false))
+      if (extras.getBoolean("used", false))
         edit.putLong("hook_used", SystemClock.elapsedRealtime());
       edit.putString("hook_version", reportText(extras, "module_version"));
       edit.putLong(
@@ -113,17 +104,17 @@ public final class SessionProvider extends ContentProvider {
           "hook_raw_events",
           p.getLong("hook_raw_events", 0) + Math.max(0, extras.getInt("raw_events", 0)));
       edit.putInt("hook_source_routes", extras.getInt("source_routes", 0));
-      int callbacks = active ? Math.max(0, extras.getInt("callbacks", 0)) : 0;
-      int objects = active ? Math.max(0, extras.getInt("objects", 0)) : 0;
+      int callbacks = Math.max(0, extras.getInt("callbacks", 0));
+      int objects = Math.max(0, extras.getInt("objects", 0));
       if (callbacks > 0) edit.putLong("hook_callback_seen", SystemClock.elapsedRealtime());
       edit.putLong("hook_callbacks", p.getLong("hook_callbacks", 0) + callbacks);
       edit.putLong("hook_objects", p.getLong("hook_objects", 0) + objects);
-      int sdkRewrites = active || sdkOnly ? Math.max(0, extras.getInt("sdk_rewrites", 0)) : 0;
+      int sdkRewrites = Math.max(0, extras.getInt("sdk_rewrites", 0));
       clients.record(
           callerPackage,
           reportText(extras, "module_version"),
           SystemClock.elapsedRealtime(),
-          callbacks > 0 || (active && extras.getBoolean("used", false)) || sdkRewrites > 0);
+          callbacks > 0 || (extras.getBoolean("used", false)) || sdkRewrites > 0);
       edit.putInt(
           "sdk_routes", Math.max(p.getInt("sdk_routes", 0), extras.getInt("sdk_routes", 0)));
       edit.putLong("sdk_rewrites", p.getLong("sdk_rewrites", 0) + sdkRewrites);
@@ -144,9 +135,8 @@ public final class SessionProvider extends ContentProvider {
     Bundle result = new Bundle();
     result.putBoolean("active", active);
     result.putBoolean("debug", collect);
-    result.putBoolean("sdk_only", sdkOnly);
     // Never return a previous session’s coordinates.
-    if (active || sdkOnly || (diagnostic && live)) {
+    if (active || (diagnostic && live)) {
       Coordinate point = SessionStore.point(getContext());
       result.putDouble("lat", point.latitude());
       result.putDouble("lon", point.longitude());
@@ -157,8 +147,6 @@ public final class SessionProvider extends ContentProvider {
     if (system && active) {
       result.putBoolean("periodic", true);
       result.putLong("started", p.getLong("started", 0));
-      var trial = SessionStore.trial;
-      if (trial != null) result.putLong("trial_deadline", trial.deadline());
     }
     // Resolve by Binder-validated caller identity, not a caller-provided package name.
     result.putBoolean(
@@ -167,8 +155,6 @@ public final class SessionProvider extends ContentProvider {
     if (diagnostic) {
       // A normal diagnostic read must never count as a module handshake / usage report.
       result.putBoolean("session_active", live);
-      var trial = SessionStore.trial;
-      if (live && trial != null) result.putLong("trial_deadline", trial.deadline());
       result.putBoolean("session_stalled", !live && SessionStore.running());
       result.putString("mode", p.getString("mode", "root"));
       result.putString(
