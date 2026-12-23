@@ -263,7 +263,7 @@ public final class AccessChecks {
       case INACTIVE -> "尚未开始 Root 会话 · 启动后再验证模块";
       case WAITING -> "尚未收到应用端报告。使用系统定位时，先检查系统框架是否连接";
       case CONNECTED -> "模块已连接 · 等待目标实际读取位置";
-      case USED -> "模块已报告读取替换坐标 · 请同时核对接收端坐标";
+      case USED -> "模块已报告读取替换坐标 · 请在目标应用确认位置";
     };
   }
 }

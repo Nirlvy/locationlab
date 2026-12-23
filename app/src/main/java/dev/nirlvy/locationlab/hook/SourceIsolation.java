@@ -82,7 +82,7 @@ final class SourceIsolation {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam p) {
                       if (!LocationHook.isolationEnabled()) return;
-                      radioReads.incrementAndGet();
+                      if (LocationHook.collecting()) radioReads.incrementAndGet();
                       p.setResult(value.get());
                     }
                   })
@@ -116,13 +116,14 @@ final class SourceIsolation {
                                   protected void beforeHookedMethod(MethodHookParam delivery) {
                                     if (!LocationHook.isolationEnabled()) return;
                                     if (raw) {
-                                      rawEvents.incrementAndGet();
+                                      if (LocationHook.collecting()) rawEvents.incrementAndGet();
                                       delivery.setResult(null);
                                     } else {
                                       for (int i = 0; i < delivery.args.length; i++) {
                                         if (delivery.args[i] instanceof List<?>) {
                                           delivery.args[i] = new ArrayList<>();
-                                          radioReads.incrementAndGet();
+                                          if (LocationHook.collecting())
+                                            radioReads.incrementAndGet();
                                         }
                                       }
                                     }
@@ -152,7 +153,7 @@ final class SourceIsolation {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam p) {
                       if (!LocationHook.isolationEnabled()) return;
-                      rawEvents.incrementAndGet();
+                      if (LocationHook.collecting()) rawEvents.incrementAndGet();
                       p.setResult(null);
                     }
                   })

@@ -6,6 +6,7 @@ import android.content.pm.ServiceInfo;
 import android.location.Location;
 import android.os.*;
 import dev.nirlvy.locationlab.access.AccessChecks;
+import dev.nirlvy.locationlab.access.DebugOptions;
 import dev.nirlvy.locationlab.access.LocationSources;
 import dev.nirlvy.locationlab.core.CallbackCheck;
 import dev.nirlvy.locationlab.core.Coordinate;
@@ -27,15 +28,14 @@ public final class TimedProbeService extends Service {
   private Coordinate target;
   private PowerManager power;
   private long deadline, applied;
-  private boolean running, checking, rootTrial;
-  private int marked;
+  private boolean running, checking;
   private final Runnable watch =
       new Runnable() {
         @Override
         public void run() {
           if (!running) return;
           long now = SystemClock.elapsedRealtime();
-          if (now >= deadline) {
+          if (!DebugOptions.enabled(TimedProbeService.this) || now >= deadline) {
             finish("计时结束");
             return;
           }
@@ -66,7 +66,8 @@ public final class TimedProbeService extends Service {
     return live != null;
   }
 
-  static String report(Context context) {
+  public static String report(Context context) {
+    if (!DebugOptions.enabled(context)) return "";
     String latest = live;
     return latest != null
         ? latest
@@ -75,7 +76,7 @@ public final class TimedProbeService extends Service {
 
   @Override
   public int onStartCommand(Intent intent, int flags, int id) {
-    if (intent == null || STOP.equals(intent.getAction())) {
+    if (!DebugOptions.enabled(this) || intent == null || STOP.equals(intent.getAction())) {
       finish("已停止验证");
       return START_NOT_STICKY;
     }
@@ -84,7 +85,6 @@ public final class TimedProbeService extends Service {
     live = "正在核对限时会话…";
     try {
       long now = SystemClock.elapsedRealtime();
-      rootTrial = intent.getBooleanExtra("root_trial", false);
       deadline = intent.getLongExtra("trial_deadline", 0);
       applied = intent.getLongExtra("applied", 0);
       checks = new CallbackCheck(now, applied, deadline);
@@ -107,7 +107,7 @@ public final class TimedProbeService extends Service {
       Notification notification =
           new Notification.Builder(this, "test")
               .setSmallIcon(R.drawable.ic_location)
-              .setContentTitle("定点接收端正在核对回调")
+              .setContentTitle("定点正在核对定位回调")
               .setContentText("跟随本次限时测试，结束后自动停止")
               .setContentIntent(open)
               .addAction(new Notification.Action.Builder(null, "停止验证", stop).build())
@@ -134,10 +134,8 @@ public final class TimedProbeService extends Service {
       return;
     }
     if (info == null
-        || (rootTrial
-            ? !info.getBoolean("root_trial")
-                || LocationMode.from(info.getString("mode")) != LocationMode.ROOT
-            : !LocationMode.hasMockOutput(info.getString("mode")))
+        || !DebugOptions.enabled(this)
+        || !LocationMode.hasMockOutput(info.getString("mode"))
         || !checks.confirm(
             now,
             info.getBoolean("session_active"),
@@ -163,26 +161,22 @@ public final class TimedProbeService extends Service {
 
   private void receive(String source, Location fix) {
     long now = SystemClock.elapsedRealtime();
-    if (!running || now >= deadline) return;
+    if (!running || now >= deadline || !DebugOptions.enabled(this)) return;
     float[] distance = new float[1];
     Location.distanceBetween(
         target.latitude(), target.longitude(), fix.getLatitude(), fix.getLongitude(), distance);
     long recorded = fix.getElapsedRealtimeNanos() / 1_000_000;
     boolean mock = LocationSources.mock(fix);
-    if (rootTrial && mock) marked++;
     checks.record(
         source,
         now,
         !power.isInteractive(),
-        rootTrial
-            ? DeliveryCheck.compareFix(now, applied, recorded, distance[0])
-            : DeliveryCheck.classify(now, applied, recorded, mock, distance[0]));
+        DeliveryCheck.classify(now, applied, recorded, mock, distance[0]));
   }
 
   private String summary() {
     if (checks == null || stream == null) return "";
     String details = checks.report(SystemClock.elapsedRealtime());
-    if (rootTrial) details = "纯 Root · 收到带模拟标记的回调 " + marked + " 次\n" + details;
     if (!stream.unavailable.isEmpty()) details += "\n" + String.join(" · ", stream.unavailable);
     if (!stream.cleanupWarning.isEmpty()) details += "\n" + stream.cleanupWarning;
     return details;
@@ -194,12 +188,13 @@ public final class TimedProbeService extends Service {
     handler.removeCallbacks(watch);
     if (stream != null) stream.close();
     target = null;
+    live = null;
+    if (!DebugOptions.enabled(this)) return;
     String report = summary();
     getSharedPreferences("probe", MODE_PRIVATE)
         .edit()
         .putString("summary", report.isEmpty() ? reason : reason + "\n" + report)
         .apply();
-    live = null;
   }
 
   private void finish(String reason) {

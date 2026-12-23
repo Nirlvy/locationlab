@@ -17,7 +17,7 @@ defaults:
 
 jobs:
   build:
-    name: 打包主程序和接收端
+    name: 测试并构建定点
     if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -25,7 +25,6 @@ jobs:
       contents: read
     outputs:
       app: ${{ steps.versions.outputs.app }}
-      probe: ${{ steps.versions.outputs.probe }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,17 +39,19 @@ jobs:
           if [[ ! -f "$ANDROID_HOME/platforms/android-37.0/android.jar" || ! -x "$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt2" ]]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;$BUILD_TOOLS"
           fi
-      - name: 构建两个 Release APK
-        run: ./gradlew --no-daemon -PunsignedRelease=true :app:assembleRelease :probe:assembleRelease
+      - name: 验证并构建单个 APK
+        run: |
+          python3 -m unittest scripts.tests.test_release_metadata
+          ./gradlew --no-daemon -PunsignedRelease=true :core:test :app:testDebugUnitTest :app:assembleRelease
       - name: 读取 APK 版本
         id: versions
         run: |
           tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
           mkdir unsigned
           cp app/build/outputs/apk/release/app-release-unsigned.apk unsigned/app.apk
-          cp probe/build/outputs/apk/release/probe-release-unsigned.apk unsigned/probe.apk
+          python3 scripts/verify_apk.py unsigned/app.apk > "$RUNNER_TEMP/payload.json"
           python3 scripts/release_metadata.py --ref "$GITHUB_REF" --aapt2 "$tools/aapt2" \
-            unsigned/app.apk unsigned/probe.apk >> "$GITHUB_OUTPUT"
+            unsigned/app.apk >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned
@@ -80,8 +81,8 @@ jobs:
           fi
       - name: 使用发布证书签名
         env:
-          KEYSTORE_B64: ${{ secrets.LOCATIONLAB_KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.LOCATIONLAB_STORE_PASSWORD }}
+          KEYSTORE_B64: ${{ secrets.LOCATIONLAB_RELEASE_PKCS12 }}
+          STORE_PASSWORD: ${{ secrets.LOCATIONLAB_RELEASE_PASSWORD }}
         run: |
           set -euo pipefail
           test -n "$KEYSTORE_B64" && test -n "$STORE_PASSWORD" || {
@@ -91,37 +92,30 @@ jobs:
           umask 077
           keyfile=$(mktemp "$RUNNER_TEMP/locationlab.XXXXXXXX")
           trap 'rm -f -- "$keyfile"' EXIT
-          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$keyfile"
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n' | base64 --decode > "$keyfile"
           unset KEYSTORE_B64
           mkdir signed
-          for module in app probe; do
-            "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" sign \
-              --ks "$keyfile" --ks-key-alias location \
-              --ks-pass env:STORE_PASSWORD --key-pass env:STORE_PASSWORD \
-              --v4-signing-enabled false \
-              --out "signed/$module.apk" "unsigned/$module.apk"
-          done
-      - name: 核对历史发布证书并生成校验文件
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner" sign \
+            --ks "$keyfile" --ks-type PKCS12 --ks-key-alias nirlvy \
+            --ks-pass env:STORE_PASSWORD --key-pass env:STORE_PASSWORD \
+            --v4-signing-enabled false \
+            --out signed/app.apk unsigned/app.apk
+      - name: 核对定点专用证书及 APK 完整性
         env:
           APP_VERSION: ${{ needs.build.outputs.app }}
-          PROBE_VERSION: ${{ needs.build.outputs.probe }}
-          # SHA-256 of the public certificate used by LocationLab v0.2.6.
-          EXPECTED_CERT: a707ef8720527d7b04b4784c3aa7a1da02eaf7c2d275bb3e65a6d91673809a00
+          EXPECTED_CERT: 09dac093c7e381f7ab85131c47d7cdca3f9b47fdc06121bdd6604eec2d5c14a9
         run: |
           set -euo pipefail
           tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
           cd signed
-          for apk in app.apk probe.apk; do
-            "$tools/zipalign" -c -P 16 4 "$apk"
-            certs=$("$tools/apksigner" verify --print-certs "$apk")
-            signer=$(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: //p' <<< "$certs")
-            if [[ "$signer" != "$EXPECTED_CERT" ]]; then
-              echo "::error::$apk 与历史发布证书不一致"
-              exit 1
-            fi
-          done
+          "$tools/zipalign" -c -P 16 4 app.apk
+          certs=$("$tools/apksigner" verify --print-certs app.apk)
+          signer=$(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: //p' <<< "$certs")
+          if [[ "$signer" != "$EXPECTED_CERT" ]]; then
+            echo "::error::正式签名与定点专用证书不一致"
+            exit 1
+          fi
           mv app.apk "LocationLab-$APP_VERSION.apk"
-          mv probe.apk "LocationLab-Probe-$PROBE_VERSION.apk"
           sha256sum ./*.apk | tee SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -147,13 +141,12 @@ jobs:
         with:
           name: LocationLab-${{ needs.build.outputs.app }}-signed
           path: release
-      - name: 发布主程序、接收端和 SHA-256 校验文件
+      - name: 发布签名 APK
         working-directory: release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           APP_VERSION: ${{ needs.build.outputs.app }}
-          PROBE_VERSION: ${{ needs.build.outputs.probe }}
         run: |
           set -euo pipefail
           tag="v$APP_VERSION"
@@ -170,14 +163,16 @@ jobs:
             [[ "$GITHUB_REF" == "refs/heads/main" ]]
           fi
           sha256sum --check --strict SHA256SUMS.txt
+          digest=$(sha256sum "LocationLab-$APP_VERSION.apk" | cut -d ' ' -f 1)
           cat > "$RUNNER_TEMP/notes.md" <<EOF
-          **主程序** 下载 \`LocationLab-$APP_VERSION.apk\`，支持 Android 9 及以上版本。
-          **接收端** \`LocationLab-Probe-$PROBE_VERSION.apk\` 用于独立核对定位回调，可按需安装。
+          下载 \`LocationLab-$APP_VERSION.apk\`，支持 Android 9 及以上。诊断已内置，在设置中开启 Debug 后使用。
 
-          两个 APK 均已通过原发布证书校验。下载后可使用 \`SHA256SUMS.txt\` 核对文件。
+          从 0.3.5 及更早版本迁移时，请先保存收藏和设置，再停止旧版模拟。新版采用新包名及定点专用签名，需要单独安装，重新授予权限并选择模拟位置应用。使用 Root 模块还需重新配置作用域并重启。
+
+          SHA-256 \`$digest\`
 
           [使用说明](https://github.com/$GH_REPO/blob/$GITHUB_SHA/README.md)
           EOF
           gh release create "$tag" --target "$GITHUB_SHA" \
             --title "定点 $APP_VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
-            "LocationLab-$APP_VERSION.apk" "LocationLab-Probe-$PROBE_VERSION.apk" SHA256SUMS.txt
+            "LocationLab-$APP_VERSION.apk"

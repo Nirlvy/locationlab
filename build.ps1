@@ -1,4 +1,4 @@
-param([string[]]$Tasks=@(':core:test',':app:testDebugUnitTest',':app:assembleDebug',':probe:assembleDebug',':app:lintDebug',':probe:lintDebug',':access:lintDebug'))
+param([string[]]$Tasks=@(':core:test',':app:testDebugUnitTest',':app:assembleDebug',':app:lintDebug',':probe:lintDebug',':access:lintDebug'))
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $localJdk=Get-ChildItem -LiteralPath '.tools\android\jdk' -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -8,7 +8,7 @@ $env:GRADLE_USER_HOME=Join-Path $PSScriptRoot '.tools\gradle-cache'
 $env:ANDROID_USER_HOME=Join-Path $PSScriptRoot '.tools\android-user'
 $gradle=Join-Path $PSScriptRoot '.tools\android\gradle\gradle-9.3.1\bin\gradle.bat'
 if(-not(Test-Path -LiteralPath $gradle)){$gradle=Join-Path $PSScriptRoot 'gradlew.bat'}
-if ($Tasks -cnotcontains '-PunsignedRelease=true' -and -not (Test-Path -LiteralPath 'signing\local.properties')) {
+if ($Tasks -cnotcontains '-PunsignedRelease=true' -and -not (Test-Path -LiteralPath 'signing\locationlab.properties')) {
     throw '签名配置缺失；请先运行 scripts\init-signing.ps1。'
 }
 & $gradle @Tasks --no-daemon

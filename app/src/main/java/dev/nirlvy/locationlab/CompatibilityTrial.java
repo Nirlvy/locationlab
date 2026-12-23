@@ -6,6 +6,7 @@ import android.location.Location;
 import android.location.LocationManager;
 import android.os.Build;
 import android.os.SystemClock;
+import dev.nirlvy.locationlab.access.DebugOptions;
 import dev.nirlvy.locationlab.access.LocationSources;
 import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.DeliveryCheck;
@@ -35,7 +36,7 @@ final class CompatibilityTrial {
         new BroadcastReceiver() {
           @Override
           public void onReceive(Context ignored, Intent intent) {
-            if (SessionStore.trial != counts) return;
+            if (SessionStore.trial != counts || !DebugOptions.enabled(context)) return;
             String action = intent.getAction();
             if (!CHECK.equals(action) && !STOP.equals(action)) return;
             if (isOrderedBroadcast()) setResultData(report().replace("\n", " | "));
@@ -66,10 +67,12 @@ final class CompatibilityTrial {
             ? DeliveryCheck.Phase.SCREEN_OFF
             : SessionStore.homeVisible ? DeliveryCheck.Phase.HOME : DeliveryCheck.Phase.OTHER;
     long applied = SessionStore.prefs(context).getLong("applied", 0);
-    for (String source : sources) counts.record(phase, source, read(source, applied, target));
+    for (String source : sources)
+      counts.record(phase, source, read(manager, source, applied, target));
   }
 
-  private DeliveryCheck.Result read(String source, long applied, Coordinate target) {
+  static DeliveryCheck.Result read(
+      LocationManager manager, String source, long applied, Coordinate target) {
     try {
       Location fix = manager.getLastKnownLocation(source);
       if (fix == null) return DeliveryCheck.Result.MISSING;
@@ -112,6 +115,7 @@ final class CompatibilityTrial {
     SessionStore.trial = null;
     SessionStore.trialUsesExample = false;
     context.unregisterReceiver(controls);
-    SessionStore.prefs(context).edit().putString(REPORT, report()).apply();
+    if (DebugOptions.enabled(context))
+      SessionStore.prefs(context).edit().putString(REPORT, report()).apply();
   }
 }

@@ -1,19 +1,19 @@
 // CI builds without keys, then signs on a separate runner.
 if (providers.gradleProperty('unsignedRelease').orNull != 'true') {
     def signingData = new Properties()
-    rootProject.file('signing/local.properties').withInputStream { signingData.load(it) }
+    rootProject.file('signing/locationlab.properties').withInputStream { signingData.load(it) }
     android {
         signingConfigs {
-            localTest {
-                storeFile rootProject.file('signing/location-dev.jks')
+            localRelease {
+                storeFile rootProject.file('signing/locationlab.p12')
                 storePassword signingData.getProperty('storePassword')
-                keyAlias 'location'
+                storeType 'PKCS12'
+                keyAlias 'nirlvy'
                 keyPassword signingData.getProperty('storePassword')
             }
         }
         buildTypes {
-            debug { signingConfig signingConfigs.localTest }
-            release { signingConfig signingConfigs.localTest }
+            release { signingConfig signingConfigs.localRelease }
         }
     }
 }

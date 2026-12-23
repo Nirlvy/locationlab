@@ -65,7 +65,7 @@ final class AmapSdkHook {
     } catch (ClassNotFoundException ignored) {
       // An app without this SDK keeps its ordinary Android location path.
     } catch (Throwable failure) {
-      error = failure.getClass().getSimpleName();
+      if (LocationHook.collecting()) error = failure.getClass().getSimpleName();
     }
   }
 
@@ -89,13 +89,21 @@ final class AmapSdkHook {
         routes++;
       } catch (Throwable failure) {
         listeners.remove(method);
-        error = failure.getClass().getSimpleName();
+        if (LocationHook.collecting()) error = failure.getClass().getSimpleName();
       }
     }
   }
 
+  static int routes() {
+    return routes;
+  }
+
+  static void clearReport() {
+    last = null;
+    error = "";
+  }
+
   static void report(Bundle report) {
-    report.putInt("sdk_routes", routes);
     report.putInt("sdk_rewrites", rewrites.getAndSet(0));
     report.putInt("sdk_skipped", skipped.getAndSet(0));
     report.putString("sdk_error", error);
@@ -153,7 +161,7 @@ final class AmapSdkHook {
         Boolean shifted = offset == null ? null : (Boolean) offset.invoke(original);
         var fix = AmapCoordinates.select(wgs, code, datum, shifted);
         if (fix == null) {
-          skipped.incrementAndGet();
+          if (LocationHook.collecting()) skipped.incrementAndGet();
           return null;
         }
         Object copied = clone.invoke(original);
@@ -181,16 +189,18 @@ final class AmapSdkHook {
             copied,
             String.format(
                 Locale.ROOT, "测试位置 %.6f, %.6f", fix.point().latitude(), fix.point().longitude()));
-        last =
-            new Delivery(
-                location.getLatitude(),
-                location.getLongitude(),
-                fix.type(),
-                SystemClock.elapsedRealtime());
-        rewrites.incrementAndGet();
+        if (LocationHook.collecting()) {
+          last =
+              new Delivery(
+                  location.getLatitude(),
+                  location.getLongitude(),
+                  fix.type(),
+                  SystemClock.elapsedRealtime());
+          rewrites.incrementAndGet();
+        }
         return copied;
       } catch (Throwable failure) {
-        error = failure.getClass().getSimpleName();
+        if (LocationHook.collecting()) error = failure.getClass().getSimpleName();
         return null;
       }
     }

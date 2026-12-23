@@ -21,6 +21,12 @@ public final class LocationHook implements IXposedHookLoadPackage {
 
   private static final Snapshot OFF = new Snapshot(false, 0, 0, 0, false, false);
   private static volatile Snapshot snapshot = OFF;
+  private static volatile boolean debug;
+
+  static boolean collecting() {
+    return debug;
+  }
+
   private static final AtomicBoolean used = new AtomicBoolean();
   private static final AtomicBoolean started = new AtomicBoolean();
   private static final AtomicInteger callbacks = new AtomicInteger();
@@ -43,19 +49,24 @@ public final class LocationHook implements IXposedHookLoadPackage {
     return s.isolate && Lease.alive(s.active, s.beat, SystemClock.elapsedRealtime(), 3500);
   }
 
-  private static void readSession(Context app, String packageName) {
+  private static void readSession(Context app) {
     try {
       Bundle extras = new Bundle();
       extras.putBoolean("supports_sdk_only", true);
-      extras.putBoolean("used", used.getAndSet(false));
       extras.putString("module_version", dev.nirlvy.locationlab.BuildConfig.VERSION_NAME);
-      extras.putInt("callbacks", callbacks.getAndSet(0));
-      extras.putInt("objects", objects.getAndSet(0));
-      extras.putInt("radio_reads", SourceIsolation.takeRadioReads());
-      extras.putInt("raw_events", SourceIsolation.takeRawEvents());
-      extras.putInt("source_routes", SourceIsolation.routes());
-      AmapSdkHook.report(extras);
+      extras.putInt("sdk_routes", AmapSdkHook.routes());
+      if (debug) {
+        extras.putBoolean("used", used.getAndSet(false));
+        extras.putInt("callbacks", callbacks.getAndSet(0));
+        extras.putInt("objects", objects.getAndSet(0));
+        extras.putInt("radio_reads", SourceIsolation.takeRadioReads());
+        extras.putInt("raw_events", SourceIsolation.takeRawEvents());
+        extras.putInt("source_routes", SourceIsolation.routes());
+        AmapSdkHook.report(extras);
+      }
       Bundle b = app.getContentResolver().call(SessionProvider.URI, "read", null, extras);
+      debug = b != null && b.getBoolean("debug");
+      if (!debug) AmapSdkHook.clearReport();
       snapshot =
           b == null || !"all".equals(b.getString("scope"))
               ? OFF
@@ -67,6 +78,8 @@ public final class LocationHook implements IXposedHookLoadPackage {
                   b.getBoolean("source_isolation", false),
                   b.getBoolean("sdk_only", false));
     } catch (Exception e) {
+      debug = false;
+      AmapSdkHook.clearReport();
       snapshot = OFF;
     }
   }
@@ -77,8 +90,19 @@ public final class LocationHook implements IXposedHookLoadPackage {
       SystemLocationHook.install(lp.classLoader);
       return;
     }
-    if (lp.appInfo == null || lp.appInfo.uid < 10000 || lp.packageName.equals(SessionStore.PACKAGE))
+    if (lp.appInfo == null || lp.appInfo.uid < 10000) return;
+    if (lp.packageName.equals(SessionStore.PACKAGE)) {
+      // The module and the actual app have distinct class loaders. Only mark the app's copy.
+      try {
+        Class<?> controller =
+            XposedHelpers.findClassIfExists(SessionStore.class.getName(), lp.classLoader);
+        if (controller != null)
+          XposedHelpers.setStaticBooleanField(controller, "moduleLoaded", true);
+      } catch (LinkageError | RuntimeException incompatible) {
+        // The controller still starts in ordinary mode when an outdated module is loaded.
+      }
       return;
+    }
     XposedHelpers.findAndHookMethod(
         Application.class,
         "attach",
@@ -91,7 +115,7 @@ public final class LocationHook implements IXposedHookLoadPackage {
             if (context == null) context = (Context) p.args[0];
             final Context app = context;
             // Establish the lease before Application.onCreate starts SDKs and radio queries.
-            readSession(app, lp.packageName);
+            readSession(app);
             AmapSdkHook.install(app.getClassLoader());
             HandlerThread thread = new HandlerThread("DingDianSession");
             thread.start();
@@ -99,7 +123,7 @@ public final class LocationHook implements IXposedHookLoadPackage {
             worker.postDelayed(
                 new Runnable() {
                   public void run() {
-                    readSession(app, lp.packageName);
+                    readSession(app);
                     worker.postDelayed(this, 1000);
                   }
                 },
@@ -154,7 +178,7 @@ public final class LocationHook implements IXposedHookLoadPackage {
                 protected void beforeHookedMethod(MethodHookParam p) {
                   boolean changed = false;
                   for (Object arg : p.args) changed |= rewrite(arg);
-                  if (changed) callbacks.incrementAndGet();
+                  if (debug && changed) callbacks.incrementAndGet();
                 }
               });
       if (hooks.isEmpty())
@@ -178,7 +202,7 @@ public final class LocationHook implements IXposedHookLoadPackage {
       location.setAltitude(0);
       location.setSpeed(0);
       location.setBearing(0);
-      objects.incrementAndGet();
+      if (debug) objects.incrementAndGet();
       return true;
     }
     if (value instanceof java.util.List<?> list) {
@@ -202,7 +226,8 @@ public final class LocationHook implements IXposedHookLoadPackage {
             @Override
             protected void beforeHookedMethod(MethodHookParam p) {
               if (enabled() && !AmapSdkHook.isSdkLocation(p.thisObject)) {
-                if ("getLatitude".equals(name) || "getLongitude".equals(name)) used.set(true);
+                if (debug && ("getLatitude".equals(name) || "getLongitude".equals(name)))
+                  used.set(true);
                 p.setResult(value.get());
               }
             }

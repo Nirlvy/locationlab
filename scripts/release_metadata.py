@@ -1,10 +1,10 @@
-"""Read the two APK manifests and bind a release tag to the controller's version."""
+"""Validate the single release APK and bind the published tag to its version."""
 import argparse
 from pathlib import Path
 import re
 import subprocess
 
-APP = "dev.nirlvy.locationlab"
+APP = "com.nirlvy.locationlab"
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 
 
@@ -17,16 +17,17 @@ def apk_version(badging, package):
         raise ValueError(f"Expected a release APK for {package} with a positive version code")
     if not VERSION.fullmatch(fields[3]):
         raise ValueError(f"Expected a three-part numeric version for {package}")
+    if re.search(r"^application-debuggable(?:\s|$)", badging, re.MULTILINE):
+        raise ValueError("A debuggable APK cannot be released")
     return fields[3]
 
 
-def versions(app, probe, ref):
+def release_version(app, ref):
     version = apk_version(app, APP)
-    other = apk_version(probe, APP + ".probe")
     # main derives its tag from the APK. An explicit tag must already match.
     if ref not in ("refs/heads/main", f"refs/tags/v{version}"):
         raise ValueError(f"Expected refs/tags/v{version} for this APK, got {ref!r}")
-    return version, other
+    return version
 
 
 def main():
@@ -34,7 +35,6 @@ def main():
     parser.add_argument("--ref", required=True)
     parser.add_argument("--aapt2", type=Path, required=True)
     parser.add_argument("app", type=Path)
-    parser.add_argument("probe", type=Path)
     args = parser.parse_args()
 
     def badging(apk):
@@ -42,9 +42,8 @@ def main():
             [args.aapt2, "dump", "badging", apk], encoding="utf-8", errors="replace",
         )
 
-    app, probe = versions(badging(args.app), badging(args.probe), args.ref)
-    print(f"app={app}")
-    print(f"probe={probe}")
+    version = release_version(badging(args.app), args.ref)
+    print(f"app={version}")
 
 
 if __name__ == "__main__":

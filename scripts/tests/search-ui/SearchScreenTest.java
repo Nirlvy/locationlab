@@ -74,7 +74,8 @@ public class SearchScreenTest {
   }
 
   @Test
-  public void existingHomeAcceptsRepeatedSharesButIgnoresLauncherAndUnrelatedContent() throws Exception {
+  public void existingHomeAcceptsRepeatedSharesButIgnoresLauncherAndUnrelatedContent()
+      throws Exception {
     // Only the attached activity is needed to dispatch intents. MapLibre is native on the phone.
     try (var ctrl = Robolectric.buildActivity(MainActivity.class)) {
       var activity = ctrl.get();
@@ -92,9 +93,7 @@ public class SearchScreenTest {
       assertNull(target.getNextStartedActivity());
       for (String text : java.util.List.of(PLACE, "上海市普陀区环球港")) {
         ctrl.newIntent(
-            new Intent(Intent.ACTION_SEND)
-                .setType("text/plain")
-                .putExtra(Intent.EXTRA_TEXT, text));
+            new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text));
         var intent = target.getNextStartedActivity();
         assertNotNull(intent);
         assertEquals(PlaceSearchActivity.class.getName(), intent.getComponent().getClassName());
@@ -102,8 +101,10 @@ public class SearchScreenTest {
         assertFalse(intent.getBooleanExtra(PlaceSearchActivity.OPEN_FAVORITES, true));
         assertNull(target.getNextStartedActivity());
       }
-      ctrl.newIntent(new Intent(Intent.ACTION_SEND).setType("text/plain")
-          .putExtra(Intent.EXTRA_TEXT, "a".repeat(MapLinks.MAX_INPUT + 1)));
+      ctrl.newIntent(
+          new Intent(Intent.ACTION_SEND)
+              .setType("text/plain")
+              .putExtra(Intent.EXTRA_TEXT, "a".repeat(MapLinks.MAX_INPUT + 1)));
       assertNull(target.getNextStartedActivity());
       assertNull(target.getNextStartedService());
     }
@@ -338,7 +339,7 @@ public class SearchScreenTest {
             durations.add(seconds);
           };
       for (boolean useExample : new boolean[] {true, false}) {
-        screen.show(prefs, chosen, run, () -> {}, () -> {});
+        screen.show(prefs, chosen, false, run, () -> {}, () -> {});
         Window panel = dialog().getWindow();
         var sample = (CheckBox) label(panel, "临时测试点 · 北京体育大学西门");
         assertFalse(sample.isChecked());
@@ -364,6 +365,7 @@ public class SearchScreenTest {
       screen.show(
           activity.getSharedPreferences("config", Context.MODE_PRIVATE),
           CompatibilityDialog.EXAMPLE,
+          false,
           (seconds, point, example) -> {
             assertEquals(CompatibilityDialog.EXAMPLE, point);
             flags.add(example);
@@ -373,6 +375,85 @@ public class SearchScreenTest {
       label(dialog().getWindow(), "测试 1 分钟").performClick();
       idle();
       assertEquals(java.util.List.of(false), flags);
+    }
+  }
+
+  @Test
+  public void legacyFusedUsesSystemSwitchOnlyForAnExistingSource() {
+    var manager =
+        RuntimeEnvironment.getApplication()
+            .getSystemService(android.location.LocationManager.class);
+    var shadow = shadowOf(manager);
+    shadow.setLocationEnabled(true);
+    shadow.setProviderEnabled("fused", false);
+    assertFalse(manager.isProviderEnabled("fused"));
+    assertEquals(
+        android.os.Build.VERSION.SDK_INT < 31,
+        dev.nirlvy.locationlab.access.LocationSources.canRequest(manager, "fused"));
+    shadow.setLocationEnabled(false);
+    assertFalse(dev.nirlvy.locationlab.access.LocationSources.canRequest(manager, "fused"));
+  }
+
+  @Test
+  public void rootChoicesRequireFreshModuleEvenWithSavedSelection() {
+    try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class).setup()) {
+      var activity = ctrl.get();
+      var selected = new java.util.ArrayList<LocationMode>();
+      var panel =
+          new ModeDialog(
+              activity,
+              new dev.nirlvy.locationlab.access.UiKit(activity),
+              LocationMode.ROOT,
+              selected::add);
+      var window = dialog().getWindow();
+      var pure = (RadioButton) label(window, "仅 Root 模块 · 无需模拟位置授权");
+      var compat = label(window, "Root 兼容 · 系统模拟 + SDK 适配");
+      assertFalse(pure.isEnabled());
+      assertFalse(pure.isChecked());
+      assertFalse(compat.isEnabled());
+      var mock = label(window, "无 Root · 系统模拟");
+      assertTrue(mock.isEnabled());
+      long now = android.os.SystemClock.elapsedRealtime();
+      SessionStore.modules.system(now, BuildConfig.VERSION_NAME, 1, false);
+      panel.refresh();
+      assertTrue(pure.isEnabled());
+      assertTrue(compat.isEnabled());
+      SessionStore.modules.system(now, BuildConfig.VERSION_NAME, 0, false);
+      pure.performClick();
+      assertTrue(selected.isEmpty());
+      mock.performClick();
+      assertEquals(java.util.List.of(LocationMode.MOCK), selected);
+    }
+  }
+
+  @Test
+  public void debugOptInRestrictsDiagnosticsAndClearsReportsButPreservesSession() {
+    try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class).setup()) {
+      var context = ctrl.get();
+      var prefs = SessionStore.prefs(context);
+      assertFalse(dev.nirlvy.locationlab.access.DebugOptions.enabled(context));
+      assertEquals("", DebugReport.summary(context));
+      SessionProvider.setDebug(context, true);
+      prefs
+          .edit()
+          .putString("sdk_last_package", "private.app")
+          .putLong("sdk_lat", 123456789L)
+          .putString("mode", "mock")
+          .putLong("lat", 987654321L)
+          .putLong("hook_callbacks", 7)
+          .putString(CompatibilityTrial.REPORT, "test summary")
+          .apply();
+      String report = DebugReport.summary(context);
+      assertTrue(report.contains("test summary"));
+      assertFalse(report.contains("private.app"));
+      assertFalse(report.contains("987654321"));
+      assertFalse(report.contains("123456789"));
+      SessionProvider.setDebug(context, false);
+      assertFalse(prefs.contains("sdk_last_package"));
+      assertFalse(prefs.contains("hook_callbacks"));
+      assertFalse(prefs.contains(CompatibilityTrial.REPORT));
+      assertEquals(987654321L, prefs.getLong("lat", 0));
+      assertEquals("", DebugReport.summary(context));
     }
   }
 

@@ -27,6 +27,7 @@ final class SystemLocationHook {
   private static volatile State state = OFF;
   private static final AtomicBoolean started = new AtomicBoolean();
   private static final AtomicInteger replacements = new AtomicInteger();
+  private static volatile boolean debug;
   private static volatile String error = "";
   private static int routes;
   // Only the session worker creates these results. Do not count them again as provider fixes.
@@ -74,7 +75,7 @@ final class SystemLocationHook {
                   List<?> fixes = (List<?>) XposedHelpers.callMethod(copy, "asList");
                   for (Object fix : fixes) if (fix instanceof Location l) MockFix.fill(l, s.point);
                   p.args[0] = copy;
-                  replacements.addAndGet(fixes.size());
+                  if (debug) replacements.addAndGet(fixes.size());
                 } catch (Throwable failure) {
                   error = failure.getClass().getSimpleName();
                   /* An OEM mismatch leaves the original delivery intact. */
@@ -103,7 +104,7 @@ final class SystemLocationHook {
                     XposedHelpers.callMethod(p.thisObject, "getPermittedLocation", copy, p.args[2]);
                 if (permitted instanceof Location) {
                   p.setResult(permitted);
-                  replacements.incrementAndGet();
+                  if (debug) replacements.incrementAndGet();
                 }
               } catch (Throwable failure) {
                 error = failure.getClass().getSimpleName();
@@ -230,14 +231,17 @@ final class SystemLocationHook {
               Bundle report = new Bundle();
               report.putString("module_version", dev.nirlvy.locationlab.BuildConfig.VERSION_NAME);
               report.putInt("system_routes", routes);
-              report.putInt("system_replacements", replacements.getAndSet(0));
-              report.putString("system_error", error);
               report.putBoolean("system_periodic", resultType != null);
-              report.putLong("periodic_session", reportedSession);
-              report.putInt("periodic_count", accepted);
+              if (debug) {
+                report.putInt("system_replacements", replacements.getAndSet(0));
+                report.putString("system_error", error);
+                report.putLong("periodic_session", reportedSession);
+                report.putInt("periodic_count", accepted);
+              }
               accepted = 0;
               Bundle result =
                   context.getContentResolver().call(SessionProvider.URI, "read", null, report);
+              debug = result != null && result.getBoolean("debug");
               try {
                 state = snapshot(service, result);
               } catch (Throwable unavailable) {
@@ -261,6 +265,7 @@ final class SystemLocationHook {
                 }
               }
             } catch (Throwable e) {
+              debug = false;
               state = OFF;
             }
             worker.postAtTime(this, Math.max(next, SystemClock.uptimeMillis() + 50));

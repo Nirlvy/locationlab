@@ -81,7 +81,7 @@ public final class CallbackCheck {
     long end = Math.min(deadline, now);
     StringBuilder out =
         new StringBuilder(
-            String.format(Locale.ROOT, "独立接收 %.1f 秒 · 一致次数 / 回调次数", (end - started) / 1000.0));
+            String.format(Locale.ROOT, "内置诊断 %.1f 秒 · 一致次数 / 回调次数", (end - started) / 1000.0));
     streams.forEach(
         (name, c) ->
             out.append(
@@ -96,13 +96,13 @@ public final class CallbackCheck {
                     Math.max(c.longest, end - c.last) / 1000.0,
                     c.all.issues())));
     if (recoveries > 0 || !pending.isEmpty())
-      out.append("\n接收端延迟后复核 ")
+      out.append("\n延迟后复核 ")
           .append(recoveries)
           .append(" 次 · 补核 ")
           .append(replayed)
           .append(" 条 · 待核对 ")
           .append(pending.size())
-          .append(" 条。请检查接收端的后台耗电设置。");
+          .append(" 条。请检查定点的后台耗电设置。");
     return out.toString();
   }
 }

@@ -6,7 +6,6 @@ import android.location.LocationManager;
 import android.os.Bundle;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.util.Log;
 import dev.nirlvy.locationlab.access.LocationSources;
 import dev.nirlvy.locationlab.core.RootUpdates;
 import java.util.ArrayList;
@@ -74,7 +73,7 @@ final class RootLocationRequests {
       try {
         manager.removeUpdates(listener);
       } catch (RuntimeException failure) {
-        Log.w("LocationLab", "停止定位订阅失败 · " + failure.getClass().getSimpleName());
+        // Continue releasing the remaining subscriptions even when an OEM channel is gone.
       }
     }
     subscriptions.clear();

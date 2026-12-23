@@ -27,6 +27,16 @@ public final class LocationSources {
     }
   }
 
+  /**
+   * Called only for providers already found on this device. Android 9–11 unconditionally answer
+   * false for the hidden fused provider in isProviderEnabledForUser(). The global switch and the
+   * actual subscription result still apply. Android 12 exposes its own flag.
+   */
+  public static boolean canRequest(LocationManager manager, String provider) {
+    if (Build.VERSION.SDK_INT < 31 && "fused".equals(provider)) return manager.isLocationEnabled();
+    return manager.isProviderEnabled(provider);
+  }
+
   public static boolean mock(Location location) {
     return Build.VERSION.SDK_INT >= 31 ? location.isMock() : location.isFromMockProvider();
   }

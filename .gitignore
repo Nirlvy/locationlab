@@ -11,4 +11,5 @@ design/shanghai-osm.json
 .codex-attachments/
 *.jks
 *.keystore
+*.p12
 design/

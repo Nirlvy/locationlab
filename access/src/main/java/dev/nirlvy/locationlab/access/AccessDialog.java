@@ -52,8 +52,7 @@ public final class AccessDialog {
     TextView intro = ui.text("", 14);
     intro.setTextColor(ui.muted);
     intro.setLineSpacing(ui.dp(3), 1f);
-    intro.setText(
-        controller ? "按当前模式检查。处理后返回会自动刷新，再点击开始定位。" : "此处检查接收端自身的权限。主 App 的授权需要在主 App 中检查。");
+    intro.setText(controller ? "按当前模式检查。处理后返回会自动刷新，再点击开始定位。" : "内置诊断与定点共用位置权限。");
     content.addView(intro);
     row(
         "精确位置 · 必需",
@@ -108,24 +107,25 @@ public final class AccessDialog {
               return power
                   + (controller
                       ? "。切到后台后定位停更，可在应用耗电管理里允许定点后台运行。"
-                      : "。限时后台验证若出现回调空档，可在应用耗电管理里检查接收端的后台运行设置。");
+                      : "。限时后台验证若出现回调空档，可在应用耗电管理里检查定点的后台运行设置。");
             },
         "电池优化设置",
             () ->
                 AccessChecks.open(
                     activity, new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
-    row(
-        controller ? "定位通道与模块诊断" : "模块与会话诊断",
-        moduleInfo,
-        controller ? "打开接收端" : "打开定点",
-        openTarget);
+    if (DebugOptions.enabled(activity))
+      row(
+          controller ? "定位通道与模块诊断" : "模块与会话诊断",
+          moduleInfo,
+          controller ? "打开内置诊断" : "返回定点",
+          openTarget);
     TextView note = ui.text("", 12);
     note.setTextColor(ui.muted);
     note.setLineSpacing(ui.dp(3), 1f);
     note.setText(
         controller
             ? mockMode.get()
-                ? "系统和 Google 模拟均保留模拟标记。独立 SDK 可能使用自己的网络定位或缓存，建议用接收端逐项核对。"
+                ? "部分手机在模拟期间会提示「定位功能不可用」。可在首页点「核对模拟位置」查看系统结果，再到地图点「我的位置」核对。"
                 : "Root 模式使用 LSPosed / Vector。系统定位通常只需勾选系统框架并重启，独立 SDK 的应用内适配需要额外勾选相应应用，再重开该应用。"
             : "isMock=false 只表示该字段为"
                 + " false；确认替换效果还需要模块报告与坐标一致。普通读取在离开界面时结束。限时后台验证从前台手动开启，跟随本次测试停止，无需始终允许定位。");

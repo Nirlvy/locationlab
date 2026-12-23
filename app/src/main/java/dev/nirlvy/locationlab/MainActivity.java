@@ -11,8 +11,11 @@ import android.view.*;
 import android.widget.*;
 import dev.nirlvy.locationlab.access.AccessChecks;
 import dev.nirlvy.locationlab.access.AccessDialog;
+import dev.nirlvy.locationlab.access.DebugOptions;
 import dev.nirlvy.locationlab.access.UiKit;
 import dev.nirlvy.locationlab.core.*;
+import dev.nirlvy.locationlab.probe.ProbeActivity;
+import dev.nirlvy.locationlab.probe.TimedProbeService;
 import java.util.*;
 
 public final class MainActivity extends Activity {
@@ -27,7 +30,8 @@ public final class MainActivity extends Activity {
   private FrameLayout mapHost;
   private TextView coordinates, status, mapNotice, permissionSummary, targetSummary;
   private AccessDialog accessDialog;
-  private Button start, stop, modeButton, currentLocation, favorite, libraryButton, compatibility;
+  private Button start, stop, modeButton, currentLocation, favorite, libraryButton;
+  private ModeDialog modeDialog;
   private PlaceLibrary library;
   private List<PlaceResult> favorites = List.of();
   private CurrentLocationFinder currentFinder;
@@ -40,7 +44,7 @@ public final class MainActivity extends Activity {
       new Runnable() {
         public void run() {
           renderStatus();
-          handler.postDelayed(this, 800);
+          handler.postDelayed(this, 1600);
         }
       };
 
@@ -179,22 +183,13 @@ public final class MainActivity extends Activity {
     checks.setGravity(Gravity.CENTER_VERTICAL);
     checks.setPadding(0, 0, dp(12), 0);
     checks.addView(permissionSummary, new LinearLayout.LayoutParams(0, -2, 1));
-    compatibility = button("兼容性测试");
-    compatibility.setTextColor(accent);
-    compatibility.setTextSize(12);
-    compatibility.setPadding(dp(10), 0, dp(10), 0);
-    compatibility.setBackground(ui.ripple(Color.TRANSPARENT, 14));
-    compatibility.setOnClickListener(
-        v ->
-            new CompatibilityDialog(this, ui)
-                .show(
-                    config(),
-                    candidate,
-                    mode == LocationMode.ROOT,
-                    this::startLocation,
-                    this::stopSession,
-                    this::openTarget));
-    checks.addView(compatibility);
+    Button settings = button("设置");
+    settings.setTextColor(accent);
+    settings.setTextSize(13);
+    settings.setPadding(dp(14), 0, dp(14), 0);
+    settings.setBackground(ui.ripple(Color.TRANSPARENT, 14));
+    settings.setOnClickListener(v -> showSettings());
+    checks.addView(settings);
     root.addView(checks);
 
     mapHost = new FrameLayout(this);
@@ -276,7 +271,11 @@ public final class MainActivity extends Activity {
     targetSummary.setTextColor(accent);
     targetSummary.setGravity(Gravity.CENTER_VERTICAL);
     targetSummary.setMinHeight(dp(32));
-    targetSummary.setOnClickListener(v -> accessDialog.show());
+    targetSummary.setOnClickListener(
+        v -> {
+          if (mode.usesMock && SessionStore.active(this)) PositionCheck.show(this, ui);
+          else chooseMode();
+        });
     bottom.addView(targetSummary);
     status = text("", 12);
     status.setTextColor(muted);
@@ -346,6 +345,11 @@ public final class MainActivity extends Activity {
   @Override
   protected void onActivityResult(int request, int result, Intent data) {
     super.onActivityResult(request, result, data);
+    if (request == DebugReport.EXPORT) {
+      if (result == RESULT_OK && data != null && data.getData() != null)
+        DebugReport.save(this, data.getData());
+      return;
+    }
     if (request == AccessChecks.MOCK_SETTINGS_REQUEST) {
       if (!AccessChecks.mockAllowed(this) && !isFinishing()) AccessChecks.mockHelp(this);
       return;
@@ -582,16 +586,21 @@ public final class MainActivity extends Activity {
             : "需要设置  ·  " + AccessChecks.summary(access, mode.usesMock) + "  ›");
     permissionSummary.setTextColor(ready ? muted : accent);
     accessDialog.refresh();
-    targetSummary.setVisibility(mode.usesModule ? View.VISIBLE : View.GONE);
+    if (modeDialog != null) modeDialog.refresh();
     var p = SessionStore.prefs(this);
     long now = SystemClock.elapsedRealtime();
-    boolean systemConnected = Lease.alive(true, p.getLong("system_seen", 0), now, 4000);
-    int routes = p.getInt("system_routes", 0);
+    var connection = SessionStore.modules.state(now);
+    boolean moduleMissing = mode.usesModule && !connection.ready();
+    boolean systemConnected = connection == RootAvailability.State.SYSTEM;
     boolean active = SessionStore.active(this);
+    targetSummary.setVisibility(
+        active && mode.usesMock || mode.usesModule ? View.VISIBLE : View.GONE);
     targetSummary.setText(
-        mode == LocationMode.ROOT_COMPAT
-            ? "系统模拟优先 · 查看应用模块连接 ›"
-            : systemConnected ? "系统框架已连接 · " + routes + "/3 类接口 · 查看范围 ›" : "系统框架未连接 · 查看作用范围 ›");
+        active && mode.usesMock
+            ? "核对模拟位置  ›"
+            : moduleMissing
+                ? "查看 Root 启用方法  ›"
+                : systemConnected ? "系统框架已连接 · 查看作用范围  ›" : "仅应用模块已连接 · 查看作用范围  ›");
     boolean stalled = !active && SessionStore.running();
     boolean googlePending = GoogleMockController.get(this).needsCleanup();
     boolean systemPending = !p.getStringSet("owned", Set.of()).isEmpty();
@@ -614,18 +623,20 @@ public final class MainActivity extends Activity {
     coordinates.setText(position);
     coordinates.setContentDescription("切换坐标系，当前为" + datum.label + "，经度、纬度 " + format(candidate));
     modeButton.setText(
-        switch (mode) {
-          case ROOT -> "仅 Root 模块 ▾";
-          case ROOT_COMPAT -> "Root 兼容 ▾";
-          case MOCK -> "无 Root 模式 ▾";
-        });
+        moduleMissing
+            ? "Root 未连接 ▾"
+            : switch (mode) {
+              case ROOT -> "仅 Root 模块 ▾";
+              case ROOT_COMPAT -> "Root 兼容 ▾";
+              case MOCK -> "无 Root 模式 ▾";
+            });
     modeButton.setEnabled(!active && !stalled);
     modeButton.setAlpha(modeButton.isEnabled() ? 1f : .65f);
     start.setText(
         stalled
             ? "等待恢复"
             : active ? (dirty ? "更新定位" : mode == LocationMode.ROOT ? "会话已开启" : "定位已开启") : "开始定位");
-    start.setEnabled(!stalled && (!active || dirty));
+    start.setEnabled(!moduleMissing && !stalled && (!active || dirty));
     start.setAlpha(start.isEnabled() ? 1f : .6f);
     stop.setEnabled(active || stalled || systemPending || googlePending);
     stop.setAlpha(stop.isEnabled() ? 1f : .45f);
@@ -634,36 +645,25 @@ public final class MainActivity extends Activity {
     else if (exampleTest) message = "临时测试点 · " + CompatibilityDialog.EXAMPLE_NAME + " · 首页选点保留";
     else if (active && dirty) message = "新位置待应用 · 运行中：" + format(SessionStore.point(this));
     else if (active && mode == LocationMode.ROOT) {
-      String updates = SessionStore.rootStatus(p, now, false);
-      if (SessionStore.periodic(p, now)) {
-        message = updates;
-      } else if (systemConnected && routes > 0) {
-        message = updates + " · 模块处理 " + p.getLong("system_replacements", 0) + " 次";
-      } else if (Lease.alive(true, p.getLong("hook_seen", 0), now, 4000)) {
-        message = updates + " · 应用回调 " + p.getLong("hook_callbacks", 0) + " 次";
-      } else {
-        message = systemConnected ? "系统未接入定位接口，请查看诊断" : "等待模块连接 · 查看作用范围";
-      }
+      message =
+          DebugOptions.enabled(this)
+              ? SessionStore.rootStatus(p, now, false)
+              : SessionStore.periodic(now)
+                  ? "系统模块正在运行 · 请在目标应用核对"
+                  : SessionStore.rootStatus(p, now, false);
     } else if (active) {
       String warning = p.getString("provider_warning", "");
-      message =
-          "模拟输出 · "
-              + String.join(" / ", new TreeSet<>(p.getStringSet("owned", Set.of())))
-              + (warning.isBlank() ? " · 2 次/秒" : "\n" + warning);
+      message = "正在模拟位置" + (warning.isBlank() ? " · 可随时停止" : "\n" + warning);
       if (SessionStore.longestGap() > 3500) message += "\n检测到定位停更，请检查后台耗电设置";
     } else if (systemPending || googlePending) {
       message =
           !p.getString("error", "").isBlank()
               ? p.getString("error", "")
               : systemPending ? "模拟通道待清理，请保留模拟位置授权并点停止" : GoogleMockController.get(this).status();
+    } else if (moduleMissing) {
+      message = SessionStore.moduleIssue(connection) + "，可切换到无 Root 模式";
     } else if (mode == LocationMode.ROOT && p.getString("error", "").isBlank()) {
-      message =
-          SessionStore.periodic(p, now)
-              ? "支持定时更新 · 无需模拟位置授权"
-              : systemConnected
-                      && !BuildConfig.VERSION_NAME.equals(p.getString("system_version", ""))
-                  ? "重启手机加载新系统模块 · 无需模拟位置授权"
-                  : "等待定位请求 · 无需模拟位置授权";
+      message = SessionStore.periodic(now) ? "支持定时更新 · 无需模拟位置授权" : "等待定位请求 · 无需模拟位置授权";
     } else
       message = p.getString("error", "").isBlank() ? "拖动地图或搜索地点，准备好后开始" : p.getString("error", "");
     if (SessionStore.trial != null)
@@ -672,20 +672,17 @@ public final class MainActivity extends Activity {
   }
 
   private void chooseMode() {
-    LocationMode[] options = {LocationMode.MOCK, LocationMode.ROOT_COMPAT, LocationMode.ROOT};
-    ui.dialog()
-        .setTitle("定位模式")
-        .setSingleChoiceItems(
-            new String[] {"无 Root · 系统模拟", "Root 兼容 · 系统模拟 + SDK 适配", "仅 Root 模块 · 无需模拟位置授权"},
-            Arrays.asList(options).indexOf(mode),
-            (d, i) -> {
-              mode = options[i];
+    if (modeDialog != null) modeDialog.dismiss();
+    modeDialog =
+        new ModeDialog(
+            this,
+            ui,
+            mode,
+            selection -> {
+              mode = selection;
               config().edit().putString("mode", mode.id).apply();
               renderStatus();
-              d.dismiss();
-            })
-        .setNegativeButton("取消", null)
-        .show();
+            });
   }
 
   private void chooseCoordinates() {
@@ -780,6 +777,11 @@ public final class MainActivity extends Activity {
 
   private void startLocation(int seconds, Coordinate output, boolean useExample) {
     cancelCurrentLocation();
+    if (seconds != 0 && !DebugOptions.enabled(this)) return;
+    if (!SessionStore.modules.allows(mode, SystemClock.elapsedRealtime())) {
+      chooseMode();
+      return;
+    }
     if (AccessChecks.resolveMissingForStart(this, mode.usesMock)) return;
     try {
       startForegroundService(
@@ -856,24 +858,24 @@ public final class MainActivity extends Activity {
               + (active && gap > 3500 ? "\n更新出现中断，请查看定点的后台运行权限。" : "");
       if (mode == LocationMode.MOCK) return summary;
       return summary
-          + "\n\nRoot 兼容 · 系统模拟保留原始标记。即使模块未连接，系统仍会持续输出。"
+          + "\n\nRoot 兼容 · 系统模拟保留原始标记。模块断开后自动停止。"
           + "\n应用模块只参与已支持的高德 SDK 适配。QQ 预览请点右下角准星刷新。"
           + "\n"
           + clientInfo()
           + (active ? "\n高德 SDK 回调 / 缓存适配：" + p.getLong("sdk_rewrites", 0) + " 次" : "");
     }
     boolean connected =
-        Lease.alive(true, p.getLong("system_seen", 0), SystemClock.elapsedRealtime(), 4000);
+        SessionStore.modules.state(SystemClock.elapsedRealtime()) == RootAvailability.State.SYSTEM;
     String framework =
         "仅 Root 模块 · "
-            + (SessionStore.periodic(p, SystemClock.elapsedRealtime())
+            + (SessionStore.periodic(SystemClock.elapsedRealtime())
                 ? "每秒向有效请求提供带模拟标记的位置，系统按请求条件决定是否投递。"
                 : "未接入定时更新。连接模块后将主动请求系统定位，等待可用数据。")
             + "\n系统模块："
             + (connected
-                ? p.getString("system_version", "未知")
+                ? BuildConfig.VERSION_NAME
                     + " · 接入 "
-                    + p.getInt("system_routes", 0)
+                    + SessionStore.modules.routes(SystemClock.elapsedRealtime())
                     + "/3 类接口"
                 : "未收到系统框架报告")
             + "\n"
@@ -925,17 +927,87 @@ public final class MainActivity extends Activity {
         + p.getLong("hook_raw_events", 0);
   }
 
+  private void showSettings() {
+    ScrollView scroll = new ScrollView(this);
+    LinearLayout content = column();
+    content.setPadding(dp(20), dp(6), dp(20), dp(4));
+    scroll.addView(content);
+    AlertDialog dialog =
+        ui.dialog().setTitle("设置").setView(scroll).setPositiveButton("完成", null).create();
+
+    CheckBox hold = setting(content, "熄屏时保持定位更新", config().getBoolean(ScreenOffGuard.OPTION, true));
+    hold.setEnabled(!SessionStore.running());
+    hold.setOnCheckedChangeListener(
+        (v, value) -> config().edit().putBoolean(ScreenOffGuard.OPTION, value).apply());
+    content.addView(settingNote("仅在定位运行时生效，可能增加耗电。停止定位后可更改。"));
+    CheckBox debug = setting(content, "Debug", DebugOptions.enabled(this));
+    content.addView(settingNote("开启后可查看运行日志、诊断定位和导出统计。关闭会结束限时测试、清除诊断记录，保留普通模拟。"));
+    LinearLayout tools = column();
+    content.addView(tools);
+    tools.setVisibility(debug.isChecked() ? View.VISIBLE : View.GONE);
+    debug.setOnCheckedChangeListener(
+        (v, enabled) -> {
+          SessionProvider.setDebug(this, enabled);
+          if (!enabled) {
+            stopService(new Intent(this, TimedProbeService.class));
+            if (SessionStore.trial != null) stopSession();
+          }
+          tools.setVisibility(enabled ? View.VISIBLE : View.GONE);
+          hold.setEnabled(!SessionStore.running());
+          renderStatus();
+        });
+    Button compatibility = button("兼容性测试");
+    compatibility.setOnClickListener(
+        v -> {
+          dialog.dismiss();
+          if (DebugOptions.enabled(this))
+            new CompatibilityDialog(this, ui)
+                .show(
+                    config(),
+                    candidate,
+                    mode == LocationMode.ROOT,
+                    this::startLocation,
+                    this::stopSession,
+                    this::openTarget);
+        });
+    tools.addView(compatibility);
+    Button probe = button("内置诊断与运行日志");
+    probe.setOnClickListener(
+        v -> {
+          dialog.dismiss();
+          openTarget();
+        });
+    tools.addView(probe);
+    Button export = button("导出诊断统计");
+    export.setOnClickListener(v -> DebugReport.request(this));
+    tools.addView(export);
+    tools.addView(settingNote("导出仅包含版本、模式和测试统计，不含坐标、应用列表或密钥。"));
+    content.addView(settingNote("定点 " + BuildConfig.VERSION_NAME));
+    dialog.show();
+    ui.styleDialog(dialog);
+  }
+
+  private CheckBox setting(LinearLayout parent, String label, boolean value) {
+    CheckBox box = new CheckBox(this);
+    box.setText(label);
+    box.setTextColor(foreground);
+    box.setTextSize(16);
+    box.setChecked(value);
+    box.setMinHeight(dp(48));
+    parent.addView(box);
+    return box;
+  }
+
+  private TextView settingNote(String message) {
+    TextView note = text(message, 13);
+    note.setTextColor(muted);
+    note.setPadding(dp(6), 0, dp(6), dp(12));
+    note.setLineSpacing(dp(3), 1);
+    return note;
+  }
+
   private void openTarget() {
-    String target = SessionStore.PROBE;
-    try {
-      Intent launch = getPackageManager().getLaunchIntentForPackage(target);
-      if (launch == null)
-        launch =
-            new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(target);
-      startActivity(launch);
-    } catch (RuntimeException e) {
-      toast("无法打开目标，请确认已安装，并手动打开 " + target);
-    }
+    if (DebugOptions.enabled(this)) startActivity(new Intent(this, ProbeActivity.class));
   }
 
   private void privacyInfo() {
@@ -945,7 +1017,7 @@ public final class MainActivity extends Activity {
             "默认显示和输入国内常用的 GCJ-02，经度在前，纬度在后。点坐标行可切换百度 BD-09 或 WGS84。切换不会移动地图或修改正在输出的位置。中国大陆以外请使用"
                 + " WGS84。坐标转换存在误差。\n\n"
                 + "无 Root 和 Root 兼容都需选择定点为模拟位置应用。找不到入口时，可在权限检查页查看 ADB"
-                + " 方法。系统保留模拟标记，部分应用可能不采用。可在「兼容性测试」调整熄屏保活、查看最近一次测试统计。\n\n"
+                + " 方法。系统保留模拟标记，部分应用可能不采用。可在「设置」调整熄屏更新，开启 Debug 后可查看兼容性测试。\n\n"
                 + "免 Key 地图由 OpenFreeMap 提供，数据来自 OpenStreetMap /"
                 + " OpenMapTiles；加载地图会向服务方请求当前浏览区域。\n\n"
                 + "多源搜索查询系统、Photon、城镇地名和已配置密钥的高德、百度、腾讯地图。密钥在本机加密保存。点搜索后才提交关键词和指定城市，不附加手机定位。\n\n"
@@ -1034,6 +1106,7 @@ public final class MainActivity extends Activity {
     cancelCurrentLocation();
     handler.removeCallbacksAndMessages(null);
     if (accessDialog != null) accessDialog.close();
+    if (modeDialog != null) modeDialog.dismiss();
     if (libreView != null) libreView.onDestroy();
     super.onDestroy();
   }

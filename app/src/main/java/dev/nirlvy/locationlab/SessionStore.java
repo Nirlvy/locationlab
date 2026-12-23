@@ -3,10 +3,12 @@ package dev.nirlvy.locationlab;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.SystemClock;
+import dev.nirlvy.locationlab.access.DebugOptions;
 import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.DeliveryCheck;
 import dev.nirlvy.locationlab.core.LocationMode;
 import dev.nirlvy.locationlab.core.ModuleClients;
+import dev.nirlvy.locationlab.core.RootAvailability;
 import dev.nirlvy.locationlab.core.RootUpdates;
 import dev.nirlvy.locationlab.core.SessionLatch;
 
@@ -37,7 +39,33 @@ public final class SessionStore {
     return longestGap;
   }
 
-  public static final String PACKAGE = "dev.nirlvy.locationlab", PROBE = PACKAGE + ".probe";
+  public static final String PACKAGE = BuildConfig.APPLICATION_ID;
+  static final RootAvailability modules = new RootAvailability(BuildConfig.VERSION_NAME);
+  // Set by the framework in the controller's class loader, never by a remote caller.
+  static volatile boolean moduleLoaded;
+
+  static String moduleIssue(RootAvailability.State state) {
+    return switch (state) {
+      case VERSION_MISMATCH -> "系统模块版本不同，请重启手机加载新版";
+      case NO_ROUTES -> "系统模块已连接，但没有可用的定位接口";
+      case UNAVAILABLE -> "未检测到可用的 Root 模块";
+      default -> "";
+    };
+  }
+
+  static void clearDiagnostics(Context context, boolean clearReports) {
+    clients = new ModuleClients();
+    var prefs = prefs(context);
+    var edit = prefs.edit().remove("periodic_count");
+    if (clearReports) edit.remove(CompatibilityTrial.REPORT);
+    for (String key : prefs.getAll().keySet()) {
+      if (key.startsWith("hook_") || key.startsWith("sdk_") || key.startsWith("system_"))
+        edit.remove(key);
+    }
+    edit.apply();
+    if (clearReports)
+      context.getSharedPreferences("probe", Context.MODE_PRIVATE).edit().remove("summary").apply();
+  }
 
   public static SharedPreferences prefs(Context c) {
     return c.getSharedPreferences("session", Context.MODE_PRIVATE);
@@ -52,13 +80,12 @@ public final class SessionStore {
     return latch.owned();
   }
 
-  static boolean periodic(SharedPreferences p, long now) {
-    return p.getBoolean("system_periodic", false)
-        && dev.nirlvy.locationlab.core.Lease.alive(true, p.getLong("system_seen", 0), now, 4000);
+  static boolean periodic(long now) {
+    return modules.periodic(now);
   }
 
   static String rootStatus(SharedPreferences p, long now, boolean detailed) {
-    if (periodic(p, now)) {
+    if (periodic(now)) {
       long count = p.getLong("periodic_count", 0);
       return count == 0 ? "定时更新已就绪 · 等待有效定位请求" : "系统定时更新 · 已受理 " + count + " 次";
     }
@@ -76,34 +103,8 @@ public final class SessionStore {
   public static void update(Context c, Coordinate point, LocationMode mode, boolean isolate) {
     if (!running()) {
       longestGap = 0;
-      clients = new ModuleClients();
-      prefs(c)
-          .edit()
-          .putLong("hook_seen", 0)
-          .putLong("hook_used", 0)
-          .putLong("hook_callback_seen", 0)
-          .putLong("hook_callbacks", 0)
-          .putLong("hook_objects", 0)
-          .putString("hook_version", "未连接")
-          .putLong("hook_radio_reads", 0)
-          .putLong("hook_raw_events", 0)
-          .putInt("hook_source_routes", 0)
-          .remove("hook_clients")
-          .putStringSet("hook_isolated_clients", java.util.Set.of())
-          .putInt("sdk_routes", 0)
-          .putLong("sdk_rewrites", 0)
-          .putLong("sdk_skipped", 0)
-          .putLong("sdk_delivered_at", 0)
-          .putString("sdk_last_package", "")
-          .putString("sdk_error", "")
-          .putString("sdk_coord_type", "")
-          .remove("sdk_lat")
-          .remove("sdk_lon")
-          .putLong("system_replacements", 0)
-          .putLong("periodic_count", 0)
-          .putLong("system_used", 0)
-          .putLong("started", SystemClock.elapsedRealtime())
-          .apply();
+      if (DebugOptions.enabled(c)) clearDiagnostics(c, false);
+      prefs(c).edit().putLong("started", SystemClock.elapsedRealtime()).apply();
     }
     prefs(c)
         .edit()
@@ -129,7 +130,7 @@ public final class SessionStore {
     prefs(c)
         .edit()
         .putBoolean("active", false)
-        .putStringSet("hook_isolated_clients", java.util.Set.of())
+        .remove("hook_isolated_clients")
         .remove("beat")
         .putString("error", error)
         .apply();

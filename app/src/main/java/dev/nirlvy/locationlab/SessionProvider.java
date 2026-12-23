@@ -7,12 +7,13 @@ import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.SystemClock;
+import dev.nirlvy.locationlab.access.DebugOptions;
 import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.GlobalScope;
 import dev.nirlvy.locationlab.core.LocationMode;
 import java.util.HashSet;
 
-/** Read-only active test coordinates. Diagnostic detail is restricted to our signed apps. */
+/** Read-only active test coordinates. Only the owner's built-in diagnostics can read detail. */
 public final class SessionProvider extends ContentProvider {
   public static final Uri URI = Uri.parse("content://" + SessionStore.PACKAGE + ".session");
 
@@ -22,16 +23,27 @@ public final class SessionProvider extends ContentProvider {
   }
 
   @Override
-  public synchronized Bundle call(String method, String arg, Bundle extras) {
+  public Bundle call(String method, String arg, Bundle extras) {
+    synchronized (SessionProvider.class) {
+      return read(method, extras);
+    }
+  }
+
+  static synchronized void setDebug(android.content.Context context, boolean enabled) {
+    DebugOptions.setEnabled(context, enabled);
+    if (!enabled) SessionStore.clearDiagnostics(context, true);
+  }
+
+  private Bundle read(String method, Bundle extras) {
     boolean diagnostic = "diagnose".equals(method);
     if (!"read".equals(method) && !diagnostic) throw new IllegalArgumentException("只允许读取会话或诊断");
     int caller = Binder.getCallingUid(), owner = getContext().getApplicationInfo().uid;
     String callerPackage =
         getCallingPackage(); // Android validates this name against the calling UID.
     boolean system = caller == android.os.Process.SYSTEM_UID;
+    boolean debug = DebugOptions.enabled(getContext());
     if (diagnostic
-        ? getContext().getPackageManager().checkSignatures(caller, owner)
-            != android.content.pm.PackageManager.SIGNATURE_MATCH
+        ? caller != owner || !debug
         : caller != owner
             && !system
             && !GlobalScope.application(caller, owner, callerPackage, SessionStore.PACKAGE))
@@ -40,29 +52,32 @@ public final class SessionProvider extends ContentProvider {
     var clients = SessionStore.clients;
     boolean live = SessionStore.active(getContext());
     LocationMode mode = LocationMode.from(p.getString("mode", ""));
-    // During a timed Root test the independent probe must see exactly what Android sent.
-    // Never let its own app module turn a failed system delivery into a passing comparison.
-    boolean rawProbe = SessionStore.trial != null && SessionStore.PROBE.equals(callerPackage);
-    boolean active = live && mode == LocationMode.ROOT && !rawProbe;
+    long now = SystemClock.elapsedRealtime();
+    boolean report =
+        !diagnostic && extras != null && !extras.getString("module_version", "").isBlank();
+    if (system && report) {
+      SessionStore.modules.system(
+          now,
+          extras.getString("module_version"),
+          extras.getInt("system_routes", 0),
+          extras.getBoolean("system_periodic"));
+    } else if (report && caller != owner) {
+      SessionStore.modules.application(
+          now, extras.getString("module_version"), SessionStore.moduleLoaded);
+    }
+    boolean current = report && BuildConfig.VERSION_NAME.equals(extras.getString("module_version"));
+    boolean active = live && mode == LocationMode.ROOT && current;
     boolean appReport =
-        live
-            && mode != null
-            && mode.usesModule
-            && !diagnostic
-            && !system
-            && caller != owner
-            && extras != null
-            && !extras.getString("module_version", "").isBlank();
+        live && mode != null && mode.usesModule && current && !system && caller != owner;
     // System mock providers own Android fixes in compatibility mode. Older modules consume
     // only "active" and must leave those fixes alone, including their platform mock flag.
     boolean sdkOnly =
         appReport
-            && !rawProbe
             && mode == LocationMode.ROOT_COMPAT
             && extras.getBoolean("supports_sdk_only", false)
             && extras.getInt("sdk_routes", 0) > 0;
-    // This is diagnostic liveness, not a security attestation.
-    if (!diagnostic && system && extras != null) {
+    boolean collect = debug && live && current && mode != null && mode.usesModule;
+    if (collect && system) {
       int count = active ? Math.max(0, extras.getInt("system_replacements", 0)) : 0;
       int accepted =
           active && extras.getLong("periodic_session", -1) == p.getLong("started", 0)
@@ -79,7 +94,7 @@ public final class SessionProvider extends ContentProvider {
               .putLong("periodic_count", p.getLong("periodic_count", 0) + accepted);
       if (count > 0 || accepted > 0) edit.putLong("system_used", SystemClock.elapsedRealtime());
       edit.apply();
-    } else if (appReport) {
+    } else if (collect && appReport) {
       var edit = p.edit().putLong("hook_seen", SystemClock.elapsedRealtime());
       var isolatedClients =
           new HashSet<>(p.getStringSet("hook_isolated_clients", java.util.Set.of()));
@@ -128,8 +143,9 @@ public final class SessionProvider extends ContentProvider {
     }
     Bundle result = new Bundle();
     result.putBoolean("active", active);
+    result.putBoolean("debug", collect);
     result.putBoolean("sdk_only", sdkOnly);
-    // Even a signed diagnostic client does not need the previous session's coordinates.
+    // Never return a previous session’s coordinates.
     if (active || sdkOnly || (diagnostic && live)) {
       Coordinate point = SessionStore.point(getContext());
       result.putDouble("lat", point.latitude());
@@ -144,17 +160,13 @@ public final class SessionProvider extends ContentProvider {
       var trial = SessionStore.trial;
       if (trial != null) result.putLong("trial_deadline", trial.deadline());
     }
-    result.putString(
-        "target", callerPackage); // Lets already loaded 0.1.5 app hooks finish gracefully.
-    // Resolve by Binder-validated caller identity, not the SDK's presence or an untrusted extra.
-    // Existing 0.1.6 hooks consume this flag each poll; fixing policy needs no system restart.
+    // Resolve by Binder-validated caller identity, not a caller-provided package name.
     result.putBoolean(
         "source_isolation",
         GlobalScope.isolateSources(active, p.getBoolean("source_isolation", false), callerPackage));
     if (diagnostic) {
       // A normal diagnostic read must never count as a module handshake / usage report.
       result.putBoolean("session_active", live);
-      result.putBoolean("root_trial", rawProbe && live && mode == LocationMode.ROOT);
       var trial = SessionStore.trial;
       if (live && trial != null) result.putLong("trial_deadline", trial.deadline());
       result.putBoolean("session_stalled", !live && SessionStore.running());

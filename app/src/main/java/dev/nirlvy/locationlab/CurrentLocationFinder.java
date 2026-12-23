@@ -72,7 +72,7 @@ public final class CurrentLocationFinder {
         // Only GPS is safe from feedback via other recipients during a Root session.
         if (rootActive && !LocationManager.GPS_PROVIDER.equals(name)) continue;
         try {
-          if (manager.isProviderEnabled(name)) providers.add(name);
+          if (LocationSources.canRequest(manager, name)) providers.add(name);
         } catch (IllegalArgumentException absent) {
           // A device may lack a network or satellite provider.
         }

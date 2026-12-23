@@ -39,7 +39,7 @@ final class ProbeStream implements AutoCloseable {
     providers.add(LocationManager.PASSIVE_PROVIDER);
     for (String provider : providers) {
       try {
-        if (!manager.isProviderEnabled(provider)) {
+        if (!LocationSources.canRequest(manager, provider)) {
           unavailable.add(provider + " 未启用");
           continue;
         }

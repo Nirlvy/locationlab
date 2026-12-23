@@ -22,7 +22,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$packageName = 'dev.nirlvy.locationlab'
+$packageName = 'com.nirlvy.locationlab'
 $operation = 'android:mock_location'
 if (-not $AdbPath) {
     $local = Join-Path (Split-Path -Parent $PSScriptRoot) '.tools/android/sdk/platform-tools/adb.exe'
@@ -78,8 +78,8 @@ function Get-DingDianTimeline {
         throw '无法读取系统定位事件。请检查设备连接和系统限制。'
     }
     $apps = @{
-        'dev.nirlvy.locationlab' = '定点'
-        'dev.nirlvy.locationlab.probe' = '接收端'
+        'com.nirlvy.locationlab' = '定点'
+        'dev.nirlvy.locationlab.probe' = '旧版接收端'
         'com.autonavi.minimap' = '高德'
         'com.baidu.BaiduMap' = '百度'
         'com.tencent.map' = '腾讯'

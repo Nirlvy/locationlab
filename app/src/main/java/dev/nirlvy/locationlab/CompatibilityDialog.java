@@ -44,17 +44,7 @@ final class CompatibilityDialog {
     AlertDialog dialog =
         ui.dialog().setTitle("兼容性测试").setView(scroll).setPositiveButton("关闭", null).create();
 
-    CheckBox hold = new CheckBox(activity);
-    hold.setText("熄屏时保持定位更新");
-    hold.setTextColor(ui.foreground);
-    hold.setTextSize(15);
-    hold.setMinHeight(ui.dp(44));
-    hold.setChecked(config.getBoolean(ScreenOffGuard.OPTION, true));
-    hold.setOnCheckedChangeListener(
-        (v, enabled) -> config.edit().putBoolean(ScreenOffGuard.OPTION, enabled).apply());
-    column.addView(hold);
-    column.addView(note("仅在定位运行时生效，可能增加耗电。亮屏或停止时自动释放。"));
-    if (root) column.addView(note("纯 Root 测试无需选择模拟位置应用。系统模块向已有定位请求提供测试位置，请在接收端核对实际回调。"));
+    if (root) column.addView(note("定点自身不接收纯 Root 模拟位置。请在其他应用核对，系统受理次数仅供参考。"));
 
     CheckBox example = new CheckBox(activity);
     example.setText(activity.getString(R.string.compatibility_example_point, EXAMPLE_NAME));
@@ -97,11 +87,9 @@ final class CompatibilityDialog {
     column.addView(note("切后台或熄屏后，回到地图点「我的位置」，核对蓝点和附近地标。"));
     column.addView(note("QQ 聊天里打开「发送位置」预览，点地图右下角准星，等几秒再核对选中的地点。无需发送。"));
 
-    Button probe = ui.button("打开接收端验证后台回调");
+    Button probe = ui.button("打开内置诊断验证后台回调");
     probe.setOnClickListener(v -> launchProbe.run());
     column.addView(probe, new LinearLayout.LayoutParams(-1, -2));
-    boolean hasProbe =
-        activity.getPackageManager().getLaunchIntentForPackage(SessionStore.PROBE) != null;
     TextView heading = ui.text("", 15);
     ui.medium(heading);
     heading.setPadding(0, ui.dp(10), 0, ui.dp(6));
@@ -121,12 +109,11 @@ final class CompatibilityDialog {
             boolean running = SessionStore.running();
             DeliveryCheck trial = SessionStore.trial;
             long now = SystemClock.elapsedRealtime();
-            hold.setEnabled(!running);
             example.setVisibility(running ? View.GONE : View.VISIBLE);
             explanation.setVisibility(!running && example.isChecked() ? View.VISIBLE : View.GONE);
             tests.setVisibility(running ? View.GONE : View.VISIBLE);
             end.setVisibility(trial == null ? View.GONE : View.VISIBLE);
-            probe.setVisibility(trial != null && hasProbe ? View.VISIBLE : View.GONE);
+            probe.setVisibility(trial != null && !root ? View.VISIBLE : View.GONE);
             hint.setText(
                 trial != null
                     ? (SessionStore.trialUsesExample ? EXAMPLE_NAME + " · " : "")
@@ -140,7 +127,7 @@ final class CompatibilityDialog {
                     : CompatibilityTrial.describe(activity, trial, now);
             help.setText(
                 report.startsWith("纯 Root")
-                    ? "受理次数统计系统准备投递的回调。限时验证期间，接收端暂停应用内改写，独立核对收到的位置、时间和模拟标记。"
+                    ? "受理次数表示系统准备投递的回调。请到其他应用核对收到的位置。"
                     : "每秒回读各系统通道。带模拟标记、数据在 3.5 秒内且距离目标不超过 1 米，计为一致。地图最终显示的地点还需单独核对。");
             heading.setText(trial == null ? "上次测试" : "本次测试");
             result.setText(report);

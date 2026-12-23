@@ -11,12 +11,12 @@ if ($args.Count) {
     $serial = $Matches[1]
     $query = $Matches[2]
     if ($serial -ne $fixture.expectedSerial) { throw 'Wrong device' }
-    $base = "--user $($fixture.expectedUser) dev.nirlvy.locationlab"
+    $base = "--user $($fixture.expectedUser) com.nirlvy.locationlab"
     $op = "$base android:mock_location"
     if ($query -eq 'am get-current-user') { '10' }
     elseif ($query -eq "pm list packages $base") {
         'package:dev.nirlvy.locationlab.probe'
-        if ($fixture.installed) { 'package:dev.nirlvy.locationlab' }
+        if ($fixture.installed) { 'package:com.nirlvy.locationlab' }
     } elseif ($query -eq "dumpsys batterystats --history | grep -E ' [+-]screen( |$)'") {
         if ($fixture.failHistory) {
             'Permission Denial for PRIVATE_DATA'
@@ -34,7 +34,7 @@ if ($args.Count) {
         else { "MOCK_LOCATION: $($fixture.mode); time=+10s ago" }
     } elseif ($query -eq "dumpsys activity services $base") {
         'ACTIVITY MANAGER SERVICES (dumpsys activity services)'
-        if ($fixture.running) { 'ServiceRecord{test u10 dev.nirlvy.locationlab/.LocationSessionService}' }
+        if ($fixture.running) { 'ServiceRecord{test u10 com.nirlvy.locationlab/.LocationSessionService}' }
     } elseif ($query -in @("appops set $op allow", "appops set $op deny")) {
         $fixture.writes++
         if (-not $fixture.ignoreWrite) { $fixture.mode = $args[-1] }
@@ -98,7 +98,7 @@ $fixture.events = @'
   12-31 23:59:59.610: gps provider -registration 1010023/com.autonavi.minimap/AAA
   12-31 23:59:59.621: network provider +registration 1010024/com.baidu.BaiduMap/BBB -> Request[PRIVATE_DATA]
   12-31 23:59:59.622: passive provider +registration 1010025/com.tencent.map/CCC
-  12-31 23:59:59.623: fused provider +registration 1010026/dev.nirlvy.locationlab/DDD
+  12-31 23:59:59.623: fused provider +registration 1010026/com.nirlvy.locationlab/DDD
   12-31 23:59:59.625: gps provider +registration 10023/com.autonavi.minimap/OTHER_USER
   12-31 23:59:59.626: gps provider +registration 1010023/com.tencent.map.extra/PRIVATE_DATA
   12-31 23:59:59.627: gps provider +registration 1010023/com.example.unrelated/PRIVATE_DATA
@@ -112,7 +112,7 @@ $fixture.events = @'
 '@
 $rows = @(& $helper -AdbPath $fakeAdb -Action Timeline)
 if ($rows.Count -ne 9 -or $rows[0].Time -ne '12-31 23:59:59.500' -or $rows[-1].Time -ne '01-01 00:00:13.250') { throw 'Last GPS window' }
-if (($rows.App -join '/') -ne '系统/高德/接收端/高德/百度/腾讯/定点/接收端/系统') { throw 'Out-of-order or unrelated client' }
+if (($rows.App -join '/') -ne '系统/高德/旧版接收端/高德/百度/腾讯/定点/旧版接收端/系统') { throw 'Out-of-order or unrelated client' }
 if (($rows.Event -join '/') -ne '开始模拟/进入后台/冻结/取消订阅/订阅/订阅/订阅/解冻中/结束模拟') { throw 'Unexpected event types' }
 if ($rows[4].Source -ne 'network' -or ($rows | ConvertTo-Json) -match 'PRIVATE_DATA|101002|OTHER_USER|AAA|com\.') { throw 'Raw data leak' }
 $fixture.events += "`n  01-01 00:01:00.000: gps provider added mock provider override"

@@ -5,11 +5,11 @@ android {
     compileSdk 37
     buildToolsVersion '36.0.0'
     defaultConfig {
-        applicationId 'dev.nirlvy.locationlab'
+        applicationId 'com.nirlvy.locationlab'
         minSdk 28
         targetSdk 37
-        versionCode 24
-        versionName '0.3.5'
+        versionCode 25
+        versionName '0.3.6'
         ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
     }
     buildFeatures { buildConfig = true }
@@ -25,6 +25,7 @@ dependencies {
     implementation 'com.google.android.gms:play-services-location:21.4.0'
     implementation project(':core')
     implementation project(':access')
+    implementation project(':probe')
     implementation 'org.maplibre.gl:android-sdk:13.7.1'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     compileOnly 'de.robv.android.xposed:api:82'

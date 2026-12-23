@@ -10,6 +10,7 @@ import android.view.*;
 import android.widget.*;
 import dev.nirlvy.locationlab.access.AccessChecks;
 import dev.nirlvy.locationlab.access.AccessDialog;
+import dev.nirlvy.locationlab.access.DebugOptions;
 import dev.nirlvy.locationlab.access.LocationSources;
 import dev.nirlvy.locationlab.access.UiKit;
 import dev.nirlvy.locationlab.core.Coordinate;
@@ -22,7 +23,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class ProbeActivity extends Activity {
-  private static final String CONTROLLER = "dev.nirlvy.locationlab";
   private TextView output, permissions, session, readStatus, providerSummary;
   private final Map<String, Location> latest = new LinkedHashMap<>();
   private final Map<String, Integer> counts = new LinkedHashMap<>();
@@ -38,16 +38,20 @@ public final class ProbeActivity extends Activity {
   private final Handler handler = new Handler(Looper.getMainLooper());
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
   private Bundle diagnosis;
-  private String diagnosisError = "正在检查主 App 会话…";
+  private String diagnosisError = "正在检查定点会话…";
   private final Runnable refresh =
       new Runnable() {
         public void run() {
           if (!resumed) return;
+          if (!DebugOptions.enabled(ProbeActivity.this)) {
+            finish();
+            return;
+          }
           if (reading && !AccessChecks.read(ProbeActivity.this).ready(false))
             stopReading("权限或系统定位已改变，读取已停止；处理后请重新开始");
           if (diagnosing) renderChecks();
           else diagnose();
-          handler.postDelayed(this, 1200);
+          handler.postDelayed(this, 1600);
         }
       };
 
@@ -70,6 +74,10 @@ public final class ProbeActivity extends Activity {
   @Override
   public void onCreate(Bundle b) {
     super.onCreate(b);
+    if (!DebugOptions.enabled(this)) {
+      finish();
+      return;
+    }
     ui = new UiKit(this);
     accessDialog =
         new AccessDialog(this, false, () -> false, this::diagnosticText, this::openController);
@@ -79,7 +87,7 @@ public final class ProbeActivity extends Activity {
     window.setBackgroundColor(ui.background);
     window.addView(root, new FrameLayout.LayoutParams(-1, -1));
     root.setPadding(dp(18), dp(8), dp(18), dp(8));
-    root.addView(label("定位接收端", 22));
+    root.addView(label("内置定位诊断", 22));
     ScrollView scroll = new ScrollView(this);
     LinearLayout content = new LinearLayout(this);
     content.setOrientation(LinearLayout.VERTICAL);
@@ -124,8 +132,7 @@ public final class ProbeActivity extends Activity {
 
   private boolean trialAvailable(long now) {
     return sessionLive(now)
-        && (LocationMode.hasMockOutput(diagnosis.getString("mode"))
-            || diagnosis.getBoolean("root_trial"))
+        && LocationMode.hasMockOutput(diagnosis.getString("mode"))
         && diagnosis.getLong("trial_deadline") > now;
   }
 
@@ -144,7 +151,6 @@ public final class ProbeActivity extends Activity {
     try {
       startForegroundService(
           service
-              .putExtra("root_trial", diagnosis.getBoolean("root_trial"))
               .putExtra("trial_deadline", diagnosis.getLong("trial_deadline"))
               .putExtra("applied", diagnosis.getLong("applied")));
     } catch (RuntimeException failure) {
@@ -152,8 +158,17 @@ public final class ProbeActivity extends Activity {
     }
   }
 
+  private boolean pureRoot() {
+    return diagnosis != null
+        && diagnosis.getBoolean("session_active")
+        && LocationMode.from(diagnosis.getString("mode")) == LocationMode.ROOT;
+  }
+
   private void read() {
-    if (TimedProbeService.active()) return;
+    if (TimedProbeService.active()
+        || !DebugOptions.enabled(this)
+        || pureRoot()
+        || diagnosis == null) return;
     if (!AccessChecks.read(this).ready(false)) {
       accessDialog.show();
       return;
@@ -227,7 +242,8 @@ public final class ProbeActivity extends Activity {
     boolean available = trialAvailable(now);
     timed.setVisibility(background || available ? View.VISIBLE : View.GONE);
     timed.setText(background ? "停止后台验证" : "限时后台验证");
-    manual.setEnabled(!background);
+    if (reading && pureRoot()) stopReading("纯 Root 请在其他应用核对");
+    manual.setEnabled(!background && diagnosis != null && !pureRoot());
     stopManual.setEnabled(!background);
     readStatus.setVisibility(background ? View.GONE : View.VISIBLE);
     providerSummary.setVisibility(background ? View.GONE : View.VISIBLE);
@@ -270,7 +286,11 @@ public final class ProbeActivity extends Activity {
   static Bundle sessionInfo(Context context) {
     return context
         .getContentResolver()
-        .call(Uri.parse("content://" + CONTROLLER + ".session"), "diagnose", null, null);
+        .call(
+            Uri.parse("content://" + context.getPackageName() + ".session"),
+            "diagnose",
+            null,
+            null);
   }
 
   private void diagnose() {
@@ -282,13 +302,13 @@ public final class ProbeActivity extends Activity {
           String error = "";
           try {
             result = sessionInfo(this);
-            if (result == null) error = "主 App 未返回会话诊断";
+            if (result == null) error = "定点未返回会话诊断";
           } catch (SecurityException e) {
-            error = "诊断访问被拒绝，请安装与定点配套且签名相同的接收端";
+            error = "请在设置中开启 Debug";
           } catch (IllegalArgumentException e) {
-            error = "主 App 未安装或版本不支持诊断，请同时更新定点与接收端";
+            error = "无法读取定点会话，请重新打开诊断";
           } catch (RuntimeException e) {
-            error = "暂时无法连接主 App，打开定点后重试";
+            error = "暂时无法读取会话，请稍后重试";
           }
           Bundle value = result;
           String failure = error;
@@ -311,9 +331,9 @@ public final class ProbeActivity extends Activity {
     if (!active)
       return diagnosis.getBoolean("session_active") || diagnosis.getBoolean("session_stalled")
           ? "主程序更新已中断，请检查后台运行权限"
-          : "主 App 当前没有正在运行的定位会话";
+          : "定点当前没有正在运行的定位会话";
     boolean systemConnected = Lease.alive(true, diagnosis.getLong("system_seen"), now, 4000);
-    if (mode == null) return "无法识别主程序定位模式，请检查两端版本";
+    if (mode == null) return "无法识别定位模式";
     boolean root = mode == LocationMode.ROOT;
     String state =
         root && systemConnected
@@ -329,10 +349,8 @@ public final class ProbeActivity extends Activity {
                 ? AccessChecks.moduleText(
                     ModuleState.from(
                         true, diagnosis.getLong("hook_seen"), diagnosis.getLong("hook_used"), now))
-                : mode == LocationMode.ROOT_COMPAT
-                    ? "Root 兼容 · 正在输出系统模拟位置"
-                    : "主 App 正在输出无 Root 模拟位置";
-    if (diagnosis.getBoolean("root_trial")) state += "\n纯 Root 限时验证 · 接收端应用模块不改写系统结果";
+                : mode == LocationMode.ROOT_COMPAT ? "Root 兼容 · 正在输出系统模拟位置" : "定点正在输出无 Root 模拟位置";
+    if (root) return state + "\n纯 Root 模式会排除定点自身，请用其他应用核对定位。";
     if (!root && !diagnosis.getString("provider_warning", "").isBlank())
       state += "\n" + diagnosis.getString("provider_warning");
     if (diagnosis.getLong("longest_gap") > 3500) state += "\n更新曾中断，请检查定点的后台运行权限";
@@ -347,13 +365,7 @@ public final class ProbeActivity extends Activity {
   }
 
   private void openController() {
-    try {
-      Intent intent = getPackageManager().getLaunchIntentForPackage(CONTROLLER);
-      if (intent == null) throw new IllegalStateException();
-      startActivity(intent);
-    } catch (RuntimeException e) {
-      Toast.makeText(this, "请先安装或手动打开定点主 App", Toast.LENGTH_LONG).show();
-    }
+    finish();
   }
 
   private void receive(String channel, Location l) {
@@ -386,6 +398,10 @@ public final class ProbeActivity extends Activity {
   @Override
   protected void onResume() {
     super.onResume();
+    if (!DebugOptions.enabled(this)) {
+      finish();
+      return;
+    }
     AccessChecks.refreshGrants(this);
     resumed = true;
     handler.post(refresh);
@@ -407,7 +423,7 @@ public final class ProbeActivity extends Activity {
   @Override
   protected void onDestroy() {
     if (reading) stopReading("");
-    accessDialog.close();
+    if (accessDialog != null) accessDialog.close();
     worker.shutdownNow();
     handler.removeCallbacksAndMessages(null);
     super.onDestroy();
