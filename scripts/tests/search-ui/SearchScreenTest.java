@@ -9,12 +9,15 @@ import android.os.Looper;
 import android.view.*;
 import android.widget.*;
 import dev.nirlvy.locationlab.core.*;
+import java.util.List;
 import java.util.function.Predicate;
 import org.junit.*;
 import org.junit.runner.RunWith;
 import org.robolectric.*;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowAlertDialog;
+import org.robolectric.util.ReflectionHelpers;
+import org.robolectric.util.ReflectionHelpers.ClassParameter;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(
@@ -421,6 +424,158 @@ public class SearchScreenTest {
       assertFalse(prefs.contains("hook_callbacks"));
       assertEquals(987654321L, prefs.getLong("lat", 0));
       assertEquals("", DebugReport.summary(context));
+    }
+  }
+
+  @Test
+  @Config(qualifiers = "zh-rCN-w640dp-h320dp-land")
+  public void smallLandscapeWindowCanScrollToTheResultAndItsSaveButton() {
+    try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class).setup()) {
+      var activity = ctrl.get();
+      var window = activity.getWindow();
+      field(window).setText(PLACE);
+      label(window, "解析").performClick();
+      var ui = new dev.nirlvy.locationlab.access.UiKit(activity);
+      var page = ((ViewGroup) activity.findViewById(android.R.id.content)).getChildAt(0);
+      page.setPadding(0, ui.dp(24), 0, 0);
+      int width = ui.dp(640), height = ui.dp(320);
+      page.measure(
+          View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+          View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+      page.layout(0, 0, width, height);
+      var star = label(window, "☆");
+      var viewport = (ScrollView) find(page, v -> v instanceof ScrollView);
+      assertTrue(
+          "visible height " + viewport.getHeight(), viewport.getHeight() >= star.getHeight());
+      var rect = new android.graphics.Rect(0, 0, star.getWidth(), star.getHeight());
+      star.requestRectangleOnScreen(rect, true);
+      var visible = new android.graphics.Rect();
+      assertTrue(star.getGlobalVisibleRect(visible));
+      assertEquals(star.getHeight(), visible.height());
+    }
+  }
+
+  @Test
+  public void geoShareShowsDecodedNameBeforeExplicitSelection() {
+    var intent =
+        new Intent()
+            .putExtra(PlaceSearchActivity.SHARED_TEXT, "geo:0,0?q=31.25%2C121.5(A%26B+%2B+C)");
+    try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class, intent).setup()) {
+      var window = ctrl.get().getWindow();
+      label(window, "解析").performClick();
+      label(window, "A&B + C");
+      assertNull(shadowOf(ctrl.get()).getResultIntent());
+      field(window).setText("geo:0,0?q=31,121&q=32,122");
+      label(window, "解析").performClick();
+      label(window, "请粘贴含有效经纬度的 geo 链接");
+      assertNull(shadowOf(ctrl.get()).getResultIntent());
+      assertNull(shadowOf(ctrl.get()).getNextStartedService());
+    }
+  }
+
+  @Test
+  public void recreationKeepsInterruptedSearchAndDoesNotMarkPartialRowsComplete() {
+    try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class).setup()) {
+      var activity = ctrl.get();
+      field(activity.getWindow()).setText("公园");
+      // Deliver a single source's first batch without making a real network request.
+      ReflectionHelpers.callInstanceMethod(
+          activity,
+          "showMatches",
+          ClassParameter.from(
+              List.class, List.of(new PlaceResult("滨江公园", "东门", new Coordinate(31, 121)))),
+          ClassParameter.from(String.class, ""),
+          ClassParameter.from(boolean.class, false));
+      label(activity.getWindow(), "找到 1 个地点 · 还在搜索");
+      ctrl.recreate();
+      var window = ctrl.get().getWindow();
+      label(window, "搜索已暂停");
+      label(window, "滨江公园");
+      assertTrue(label(window, "搜索").isEnabled());
+      assertNull(shadowOf(ctrl.get()).getResultIntent());
+      label(window, "☆").performClick();
+      dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+      idle();
+      label(window, "★");
+      label(window, "搜索已暂停");
+      field(window).setText("滨江");
+      label(window, "匹配的收藏");
+      ctrl.recreate();
+      label(ctrl.get().getWindow(), "匹配的收藏");
+    }
+  }
+
+  @Test
+  public void rotationRestoresTheUnconfirmedFavoriteWithoutSavingOrSelectingIt() {
+    try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class).setup()) {
+      var window = ctrl.get().getWindow();
+      var prefs = ctrl.get().getSharedPreferences("config", Context.MODE_PRIVATE);
+      var library = new PlaceLibrary(prefs);
+      field(window).setText(PLACE);
+      label(window, "解析").performClick();
+      label(window, "☆").performClick();
+      var oldEditor = dialog();
+      var draft = field(oldEditor.getWindow());
+      draft.setText("周末散步起点");
+      draft.setSelection(2);
+      ctrl.recreate();
+      idle();
+      var restored = dialog();
+      assertNotSame(oldEditor, restored);
+      assertFalse(oldEditor.isShowing());
+      assertEquals("周末散步起点", field(restored.getWindow()).getText().toString());
+      assertEquals(2, field(restored.getWindow()).getSelectionStart());
+      assertTrue(library.favorites().isEmpty());
+      assertTrue(library.recent().isEmpty());
+      assertNull(shadowOf(ctrl.get()).getResultIntent());
+      restored.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+      idle();
+      ctrl.recreate();
+      assertFalse(ShadowAlertDialog.getLatestAlertDialog().isShowing());
+      label(ctrl.get().getWindow(), "☆");
+      assertTrue(library.favorites().isEmpty());
+    }
+  }
+
+  @Test
+  public void changingAndRemovingAFavoriteNeverChangesRecentChoices() {
+    var prefs =
+        RuntimeEnvironment.getApplication().getSharedPreferences("config", Context.MODE_PRIVATE);
+    var library = new PlaceLibrary(prefs);
+    var poi = new PlaceResult("公园", "东门", new Coordinate(31.123456789, 121.987654321));
+    library.remember(poi);
+    library.saveFavorite(poi);
+    var intent = new Intent().putExtra(PlaceSearchActivity.OPEN_FAVORITES, true);
+    try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class, intent).setup()) {
+      var window = ctrl.get().getWindow();
+      field(window).setText("东门");
+      label(window, "编辑").performClick();
+      var edit = dialog();
+      field(edit.getWindow()).setText("散步起点");
+      ctrl.recreate();
+      assertEquals(List.of(poi), library.favorites());
+      dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+      idle();
+      ctrl.recreate();
+      window = ctrl.get().getWindow();
+      label(window, "散步起点");
+      assertEquals(poi.point(), library.favorites().get(0).point());
+      label(window, "编辑").performClick();
+      dialog().getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+      var confirm = dialog();
+      ctrl.recreate();
+      idle();
+      assertFalse(confirm.isShowing());
+      assertEquals(1, library.favorites().size());
+      window = ctrl.get().getWindow();
+      label(window, "编辑").performClick();
+      dialog().getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+      dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+      idle();
+      label(window, "没有匹配的收藏");
+      assertTrue(library.favorites().isEmpty());
+      assertEquals(List.of(poi), library.recent());
+      assertNull(shadowOf(ctrl.get()).getResultIntent());
     }
   }
 

@@ -105,6 +105,18 @@ public class ExternalSearchTest {
   }
 
   @Test
+  public void searchAndShareRequestsIdentifyTheCurrentApplication() {
+    var search = PlaceSearchClient.buildRequest(PlaceSearchClient.townsUrl("乌镇"), false);
+    var share = PlaceSearchClient.buildRequest(MapLinks.shortLink(SHORT), true);
+    assertEquals("application/json", search.header("Accept"));
+    assertEquals("text/html", share.header("Accept"));
+    for (var request : List.of(search, share)) {
+      assertTrue(request.header("User-Agent").contains(BuildConfig.APPLICATION_ID));
+      assertTrue(request.header("User-Agent").contains(BuildConfig.VERSION_NAME));
+    }
+  }
+
+  @Test
   public void publicShortLinksAreIsolatedAndTrackingIsStripped() {
     String share = "北京体育大学（西门）\n高德地图：" + SHORT + "?utm_source=private 。";
     assertEquals(SHORT, MapLinks.shortLink(share).toString());

@@ -163,23 +163,50 @@
 - 启用模块期间，同一用户的普通应用可通过会话接口读取所选测试点。详细诊断仅在开启 Debug 时允许定点自身读取。应用模块连接列表只在本次会话的内存中保留。停止会话会清空列表，接口不再返回上次测试坐标。进程重启不会自动恢复输出。
 - 在设置中关闭 Debug 会立即隐藏诊断入口并清除本地诊断汇总。普通定位不会因此停止。手动导出只写入选定文件，内容为版本、模式和汇总数据。已导出的文件由用户自行保管。
 
+## 开发验收台账
+
+### 未发布 · 2026-12-26
+
+基于 [0.3.7 的主分支提交](https://github.com/Nirlvy/locationlab/commit/924a38b289747910e0fcee150783c2b9092d1fcf) 复审。以下修复仅在开发分支，版本、包名、签名配置和支持的 ARM 架构均未变。
+
+| 优先级 | 复现条件和原表现 | 修复后的验收结果 |
+| --- | --- | --- |
+| 高 | 停止时恰好撤销模拟位置授权，系统静默忽略移除操作。模拟驱动中仍有 3 个通道，清理记录只剩 2 个 | 移除后复查授权。恢复授权并重建会话后可清理全部通道，未授权时不能启动 |
+| 高 | 粘贴带排版负号或不换行空格的经纬度会进入联网搜索分支。缺值或重复的 `geo:` 参数可能误选占位点或第一个点 | 识别这些负号和空格。分号分隔的数字、缺值或重复的 `q` 在本机报错。名称里的 `%26` 和 `%2B` 分别显示为 `&` 和 `+` |
+| 中 | Android 9、10 先返回 31 秒前的旧位置，随后才有新读数，原订阅已提前结束 | 旧版连续订阅在原有 20 秒内继续等待，接受有效读数后释放。取消或超时后不再回调，明确标记为模拟的读数不能存为当前位置 |
+| 中 | 旋转屏幕后，收藏名称草稿丢失，移除确认框可能留在旧页面，分批返回的搜索结果被误标为已完成 | 在内存中保留名称和光标，旋转时取消未确认的移除操作。保留已返回的地点并提示搜索暂停，用户重新点击才发起请求 |
+| 中 | 640 × 320 dp 横屏预留 24 dp 顶部空间后，结果区高度为零 | 可用高度不足时，筛选栏随结果滚动，收藏按钮可以完整显示 |
+| 低 | 包名迁移后，搜索和分享请求仍报告旧包名 | 请求头随当前构建的包名和版本更新 |
+
+**本地验证**通过 88 项常规单元测试、43 项 Robolectric 用例、27 项模拟授权与事件脚本检查、4 项发布元数据测试。Robolectric 覆盖 Android 9、10、15，含一次联网样例，验证环球港、嘉兴乌镇和高德公开短链。Debug 和未签名 Release 构建通过，APK 文件与原生库对齐检查通过。主程序 Lint 有 4 条已有警告，涉及旧系统常量、Gradle 版本和界面文字，三个模块均无错误。
+
+**真机验证待完成**。在测试机上打开系统定位并允许精确位置，先不在开发者选项里选择定点。点击开始应引导到设置，授权返回后应等用户手动启动。撤权再停止，恢复授权后确认可以清理。停止后在收藏夹获取当前位置，旋转屏幕再取消保存，核对地图选点和最近选择保持不变。本轮未测试需密钥的在线服务和第三方应用。
+
 ## 从源码构建
 
-Windows 下使用 PowerShell 7、JDK 17、Android SDK Platform 37 和 Build Tools 36.0.0。配置 `JAVA_HOME` 和 `ANDROID_HOME`，或在工作区的 `local.properties` 指定 `sdk.dir`。首次下载 Gradle 和依赖需要网络。
+Windows 下使用 PowerShell 7、JDK 17、Android SDK Platform 37 和 Build Tools 36.0.0。配置 `JAVA_HOME` 和 `ANDROID_HOME`，或在工作区的 `local.properties` 指定 `sdk.dir`。首次下载 Gradle 和依赖需要网络。发布元数据测试另需 Python 3。
 
 ```powershell
-# 首次从源码构建且不存在签名时执行一次
+# 无需本地签名材料即可检查单元测试、未签名 Release 和 Lint
+./build.ps1 -Tasks @('-PunsignedRelease=true', ':core:test', ':app:testDebugUnitTest', ':app:assembleRelease', ':app:lintRelease', ':probe:lintRelease', ':access:lintRelease')
+./scripts/tests/mock-location.test.ps1
+python -B -m unittest scripts.tests.test_release_metadata
+
+# 可选的搜索、收藏和定位授权测试，首次运行需下载 Robolectric 依赖
+$uiTests = @('-PunsignedRelease=true', '-I', 'scripts/tests/search-ui.gradle', ':app:testDebugUnitTest', '--tests', '*SearchScreenTest', '--tests', '*LocationAccessTest')
+./build.ps1 -Tasks $uiTests
+
+# 可选的公开地标联网样例，默认跳过，不需要地图密钥
+./build.ps1 -Tasks ($uiTests + '-PpublicSearchSample=true')
+
+# 如需自行签名，首次使用且不存在本地签名时执行一次
 ./scripts/init-signing.ps1
 
-# 调试构建、单元测试和 Lint
+# 已有本地签名配置时，运行调试构建、单元测试和 Lint
 ./build.ps1
 
-# Release 和配套检查
+# 使用本地证书构建
 ./build.ps1 -Tasks @(':core:test', ':app:testDebugUnitTest', ':app:assembleRelease', ':app:lintRelease', ':probe:lintRelease', ':access:lintRelease')
-./scripts/tests/mock-location.test.ps1
-
-# 可选的 Android 9 和 15 搜索界面测试，首次运行需下载 Robolectric 测试依赖
-./build.ps1 -Tasks @('-I', 'scripts/tests/search-ui.gradle', ':app:testDebugUnitTest', '--tests', '*SearchScreenTest')
 ```
 
 正式 APK 位于 `app/build/outputs/apk/release/`。自行生成的证书与官方证书不同，无法覆盖官方安装。正式包关闭系统调试，设置中的 Debug 只控制应用内诊断。

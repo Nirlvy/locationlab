@@ -19,6 +19,7 @@ public final class PlaceSearchActivity extends Activity {
   static final int FAVORITE_CURRENT = RESULT_FIRST_USER;
   private UiKit ui;
   private PlaceLibrary library;
+  private FavoriteDialog favoriteDialog;
   static final String SHARED_TEXT = "shared_place_text";
   private final Map<Source, SearchKey> keys = new EnumMap<>(Source.class);
   private Button cityButton;
@@ -34,7 +35,7 @@ public final class PlaceSearchActivity extends Activity {
   private Button search, clearHistory;
   private ProgressBar progress;
   private PlaceSearchClient client;
-  private boolean busy;
+  private boolean busy, searchPaused;
   private List<PlaceResult> displayed = List.of();
 
   private android.content.SharedPreferences config() {
@@ -59,6 +60,15 @@ public final class PlaceSearchActivity extends Activity {
     ui = new UiKit(this);
     client = new PlaceSearchClient(this);
     library = new PlaceLibrary(config());
+    favoriteDialog =
+        new FavoriteDialog(
+            this,
+            ui,
+            library,
+            () -> {
+              if (showingResults) showPlaces(displayed, heading.getText().toString(), false);
+              else showLocal();
+            });
     for (Source s : Source.values()) if (s.usesKey()) keys.put(s, new SearchKey(config(), s));
     city = state == null ? "" : state.getString("city", "");
     if (config().contains("search_source")) config().edit().remove("search_source").apply();
@@ -123,18 +133,22 @@ public final class PlaceSearchActivity extends Activity {
     box.addView(search, sp);
     if (favoritesOnly) search.setVisibility(View.GONE);
     root.addView(box, margins(-1, ui.dp(56), 6));
+    // On short windows fixed controls can consume the entire result viewport. Keep the
+    // search field pinned and let the controls and results share one scrolling area.
+    boolean compact = getResources().getConfiguration().screenHeightDp < 480;
+    LinearLayout content = compact ? column() : root;
     if (!favoritesOnly) {
       LinearLayout actions = new LinearLayout(this);
       actions.setGravity(Gravity.CENTER_VERTICAL);
       cityButton = action(actions, "", this::chooseCity);
       updateCity();
       action(actions, "粘贴导入", this::paste);
-      root.addView(actions, margins(-1, ui.dp(44), 10));
+      content.addView(actions, margins(-1, ui.dp(44), 10));
     }
     description = ui.text("可以先选城市，再搜地点", 12);
     description.setTextColor(ui.muted);
     description.setPadding(0, ui.dp(2), 0, ui.dp(2));
-    root.addView(description, margins(-1, -2, 12));
+    content.addView(description, margins(-1, -2, 12));
 
     LinearLayout bar = new LinearLayout(this);
     bar.setGravity(Gravity.CENTER_VERTICAL);
@@ -155,13 +169,14 @@ public final class PlaceSearchActivity extends Activity {
           showLocal();
         });
     bar.addView(clearHistory, new LinearLayout.LayoutParams(ui.dp(60), ui.dp(44)));
-    root.addView(bar, margins(-1, ui.dp(48), 8));
+    content.addView(bar, margins(-1, ui.dp(48), 8));
     scroll = new ScrollView(this);
     scroll.setFillViewport(true);
     scroll.setClipToPadding(false);
     results = column();
     results.setPadding(ui.dp(18), 0, ui.dp(18), ui.dp(12));
-    scroll.addView(results);
+    if (compact) content.addView(results);
+    scroll.addView(compact ? content : results);
     root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
     footer = ui.text("", 11);
     footer.setTextColor(ui.muted);
@@ -169,19 +184,25 @@ public final class PlaceSearchActivity extends Activity {
     footer.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(12));
     footer.setMinHeight(ui.dp(48));
     if (!favoritesOnly) footer.setOnClickListener(v -> searchInfo());
-    root.addView(footer);
+    content.addView(footer);
     updateSource();
     if (state != null) input.setText(state.getString("query", ""));
     else if (!favoritesOnly && getIntent().hasExtra(SHARED_TEXT)) {
       fill(getIntent().getStringExtra(SHARED_TEXT));
     }
     updateSubmitLabel();
-    if (!favoritesOnly && state != null && state.getBoolean("showingResults")) {
+    if (!favoritesOnly && state != null && state.getBoolean("searchPaused")) {
+      displayed = PlaceLibrary.decode(state.getString("results", "[]"));
+      showingResults = !displayed.isEmpty();
+      if (showingResults) appendRows(displayed, false);
+      showPaused();
+    } else if (!favoritesOnly && state != null && state.getBoolean("showingResults")) {
       showMatches(
           PlaceLibrary.decode(state.getString("results", "[]")),
           state.getString("warning", ""),
           true);
     } else showLocal();
+    favoriteDialog.restoreDraft(datum);
     input.setOnEditorActionListener(
         (v, action, event) -> {
           if (action == EditorInfo.IME_ACTION_SEARCH
@@ -364,6 +385,7 @@ public final class PlaceSearchActivity extends Activity {
     results.removeAllViews();
     displayed = List.of();
     showingResults = false;
+    searchPaused = false;
     resultWarning = "";
     clearHistory.setVisibility(View.GONE);
     heading.setText("正在搜索");
@@ -409,6 +431,7 @@ public final class PlaceSearchActivity extends Activity {
 
   private void showLocal() {
     showingResults = false;
+    searchPaused = false;
     resultWarning = "";
     scroll.scrollTo(0, 0);
     String query = input.getText().toString().trim();
@@ -483,18 +506,7 @@ public final class PlaceSearchActivity extends Activity {
       edit.setPadding(0, 0, 0, 0);
       edit.setBackground(ui.ripple(ui.tint, 14));
       edit.setContentDescription((pinned ? "编辑收藏 " : "收藏 ") + place.name());
-      edit.setOnClickListener(
-          v ->
-              FavoriteDialog.show(
-                  this,
-                  ui,
-                  library,
-                  datum,
-                  place,
-                  changed -> {
-                    if (showingResults) showPlaces(displayed, "搜索结果", false);
-                    else showLocal();
-                  }));
+      edit.setOnClickListener(v -> favoriteDialog.show(datum, place));
       row.addView(edit, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(46)));
       row.setFocusable(true);
       row.setOnClickListener(v -> select(place));
@@ -538,6 +550,7 @@ public final class PlaceSearchActivity extends Activity {
   protected void onSaveInstanceState(Bundle state) {
     state.putString("query", input.getText().toString());
     state.putString("city", city);
+    state.putBoolean("searchPaused", busy || searchPaused);
     state.putBoolean("showingResults", showingResults);
     if (showingResults) {
       state.putString("warning", resultWarning);
@@ -546,19 +559,29 @@ public final class PlaceSearchActivity extends Activity {
     super.onSaveInstanceState(state);
   }
 
+  private void showPaused() {
+    searchPaused = true;
+    setBusy(false);
+    clearHistory.setVisibility(View.GONE);
+    heading.setText("搜索已暂停");
+    description.setText(getString(R.string.search_resume, search.getText()));
+  }
+
   @Override
   protected void onPause() {
     client.cancel();
-    if (busy) {
-      setBusy(false);
-      heading.setText("搜索已暂停");
-      description.setText(getString(R.string.search_resume, search.getText()));
-    }
+    if (busy) showPaused();
     super.onPause();
   }
 
   @Override
+  public Object onRetainNonConfigurationInstance() {
+    return favoriteDialog.retainDraft();
+  }
+
+  @Override
   protected void onDestroy() {
+    favoriteDialog.close();
     client.close();
     super.onDestroy();
   }

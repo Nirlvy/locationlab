@@ -109,6 +109,8 @@ final class MockProviders {
   private boolean remove(String name) {
     try {
       driver.remove(name);
+      // Authorization can be revoked during the call. A silent no-op must stay recoverable.
+      if (!driver.allowed()) return false;
     } catch (IllegalArgumentException absent) {
       // Already removed by the OS.
     } catch (RuntimeException notRemoved) {

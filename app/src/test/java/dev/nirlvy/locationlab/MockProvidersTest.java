@@ -11,7 +11,7 @@ public class MockProvidersTest {
   private final MockProviders session = new MockProviders(driver, Set.of());
 
   private static final class Fake implements MockProviders.Driver {
-    boolean allowed = true, failStorage;
+    boolean allowed = true, failStorage, revokeOnRemove;
     Set<String> record = Set.of();
     Set<String> disabled = new HashSet<>(), unreadable = new HashSet<>();
     List<String> enabled = new ArrayList<>();
@@ -48,6 +48,11 @@ public class MockProvidersTest {
     }
 
     public void remove(String name) {
+      if (revokeOnRemove) {
+        // Some implementations silently ignore removeTestProvider after the app-op changes.
+        allowed = false;
+        return;
+      }
       if (failRemove.contains(name)) throw new SecurityException();
       if (!installed.remove(name)) throw new IllegalArgumentException();
     }
@@ -139,6 +144,33 @@ public class MockProvidersTest {
     assertThrows(IllegalStateException.class, () -> session.start(ALL));
     assertFalse(session.needsCleanup());
     assertTrue(driver.sent.isEmpty());
+  }
+
+  @Test
+  public void deniedStartDoesNotTouchAnyProvider() {
+    driver.allowed = false;
+    assertThrows(SecurityException.class, () -> session.start(ALL));
+    assertTrue(driver.installed.isEmpty());
+    assertTrue(driver.record.isEmpty());
+    assertTrue(driver.sent.isEmpty());
+  }
+
+  @Test
+  public void revocationDuringRemovalMustKeepTheRecoveryRecord() {
+    session.start(ALL);
+    driver.revokeOnRemove = true;
+    session.cleanup();
+    assertEquals(Set.copyOf(ALL), driver.installed);
+    assertEquals(driver.installed, driver.record);
+    assertTrue(session.needsCleanup());
+
+    driver.revokeOnRemove = false;
+    driver.allowed = true;
+    var restarted = new MockProviders(driver, driver.record);
+    restarted.cleanup();
+    assertFalse(restarted.needsCleanup());
+    assertTrue(driver.installed.isEmpty());
+    assertTrue(driver.record.isEmpty());
   }
 
   @Test

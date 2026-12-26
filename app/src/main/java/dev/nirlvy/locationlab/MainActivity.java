@@ -32,6 +32,7 @@ public final class MainActivity extends Activity {
   private Button start, stop, modeButton, currentLocation, favorite, libraryButton;
   private ModeDialog modeDialog;
   private PlaceLibrary library;
+  private FavoriteDialog favoriteDialog;
   private List<PlaceResult> favorites = List.of();
   private CurrentLocationFinder currentFinder;
   private boolean pendingCurrentPermission, locateOnResume, saveAfterLocate;
@@ -84,6 +85,15 @@ public final class MainActivity extends Activity {
     datum = CoordinateSystem.selected(config().getString("coordinate_system", ""));
     favorites = library.favorites();
     ui = new UiKit(this);
+    favoriteDialog =
+        new FavoriteDialog(
+            this,
+            ui,
+            library,
+            () -> {
+              favorites = library.favorites();
+              renderStatus();
+            });
     background = ui.background;
     foreground = ui.foreground;
     muted = ui.muted;
@@ -109,6 +119,7 @@ public final class MainActivity extends Activity {
     createMap(saved);
     creating = false;
     renderStatus();
+    favoriteDialog.restoreDraft(datum);
     if (saved == null) handleSharedPlace(getIntent());
   }
 
@@ -315,20 +326,7 @@ public final class MainActivity extends Activity {
       toast("正在获取当前位置，定位完成后再收藏");
       return;
     }
-    editFavorite(new PlaceResult(placeName, placeAddress, candidate));
-  }
-
-  private void editFavorite(PlaceResult selected) {
-    FavoriteDialog.show(
-        this,
-        ui,
-        library,
-        datum,
-        selected,
-        saved -> {
-          favorites = library.favorites();
-          renderStatus();
-        });
+    favoriteDialog.show(datum, new PlaceResult(placeName, placeAddress, candidate));
   }
 
   private void stopSession() {
@@ -540,7 +538,7 @@ public final class MainActivity extends Activity {
               saveAfterLocate = false;
               // Saving a bookmark must not move the map, request tiles for this fix, or
               // overwrite the previous selection if the user cancels the name dialog.
-              editFavorite(new PlaceResult("当前位置", "", point));
+              favoriteDialog.show(datum, new PlaceResult("当前位置", "", point));
               return;
             }
             candidate = point;
@@ -1058,9 +1056,15 @@ public final class MainActivity extends Activity {
   }
 
   @Override
+  public Object onRetainNonConfigurationInstance() {
+    return favoriteDialog.retainDraft();
+  }
+
+  @Override
   protected void onDestroy() {
     cancelCurrentLocation();
     handler.removeCallbacksAndMessages(null);
+    favoriteDialog.close();
     if (accessDialog != null) accessDialog.close();
     if (modeDialog != null) modeDialog.dismiss();
     if (libreView != null) libreView.onDestroy();

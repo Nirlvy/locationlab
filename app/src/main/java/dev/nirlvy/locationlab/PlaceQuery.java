@@ -2,7 +2,9 @@ package dev.nirlvy.locationlab;
 
 import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.CoordinateSystem;
+import java.io.UnsupportedEncodingException;
 import java.net.URI;
+import java.net.URLDecoder;
 import java.util.Locale;
 import java.util.regex.Pattern;
 import okhttp3.HttpUrl;
@@ -15,16 +17,20 @@ final class PlaceQuery {
       Pattern.compile(
           "^(高德|腾讯|百度|bd-?09(?:ll)?|gcj-?02|wgs-?84|gps)(?:\\s*[:：]\\s*|\\s+)",
           Pattern.CASE_INSENSITIVE);
-  private static final Pattern NUMERIC = Pattern.compile("[+\\-\\d.eE,，\\s]+");
-  private static final Pattern SEPARATOR = Pattern.compile("[,，\\s]");
+  // Treat an unsupported semicolon as a coordinate typo, never an online place name.
+  private static final Pattern NUMERIC = Pattern.compile("[+\\-\\d.eE,，;；\\s]+");
+  private static final Pattern SEPARATOR = Pattern.compile("[,，;；\\s]");
 
   static PlaceResult local(String input, CoordinateSystem current) {
     String query = input.replace('　', ' ').trim();
     if (query.regionMatches(true, 0, "geo:", 0, 4)) return geoUri(query);
     if (!query.contains("://") && query.toLowerCase(Locale.ROOT).contains("geo:"))
       throw new IllegalArgumentException("请单独粘贴一个 geo: 地图链接");
-    var prefix = DATUM.matcher(query);
-    if (prefix.find() && NUMERIC.matcher(query.substring(prefix.end())).matches()) {
+    // Copied coordinates often contain a typographic minus or non-breaking spaces.
+    String numeric =
+        query.replace('\u2212', '-').replace('\u00a0', ' ').replace('\u202f', ' ').trim();
+    var prefix = DATUM.matcher(numeric);
+    if (prefix.find() && NUMERIC.matcher(numeric.substring(prefix.end())).matches()) {
       String type = prefix.group(1).toLowerCase(Locale.ROOT);
       CoordinateSystem datum =
           switch (type) {
@@ -32,10 +38,10 @@ final class PlaceQuery {
             case "百度", "bd09", "bd-09", "bd09ll", "bd-09ll" -> CoordinateSystem.BD09;
             default -> CoordinateSystem.GCJ02;
           };
-      return parsePair(query.substring(prefix.end()), datum, "经纬度位置", false);
+      return parsePair(numeric.substring(prefix.end()), datum, "经纬度位置", false);
     }
-    if (NUMERIC.matcher(query).matches() && SEPARATOR.matcher(query).find())
-      return parsePair(query, current, "经纬度位置", false);
+    if (NUMERIC.matcher(numeric).matches() && SEPARATOR.matcher(numeric).find())
+      return parsePair(numeric, current, "经纬度位置", false);
     if (query.contains("://")) {
       String link = MapLinks.extract(query);
       HttpUrl url = MapLinks.validated(link);
@@ -96,27 +102,31 @@ final class PlaceQuery {
   // must not be sent to a network service or silently select the placeholder 0,0.
   private static PlaceResult geoUri(String query) {
     try {
-      String value = URI.create(query.replace(" ", "%20")).getSchemeSpecificPart();
+      // Split raw delimiters first. An escaped ampersand belongs to its label or parameter.
+      String value = URI.create(query.replace(" ", "%20")).getRawSchemeSpecificPart();
       String[] parts = value.split("\\?", 2);
-      String pair = parts[0], name = "地图标注";
+      String pair = URLDecoder.decode(parts[0].replace("+", "%2B"), "UTF-8"), name = "地图标注";
       if (parts.length == 2) {
+        boolean hasQueryPoint = false;
         for (String parameter : parts[1].split("&")) {
-          if (!parameter.startsWith("q=")) continue;
-          pair = parameter.substring(2);
+          String[] field = parameter.split("=", 2);
+          if (!"q".equals(URLDecoder.decode(field[0], "UTF-8"))) continue;
+          if (hasQueryPoint || field.length != 2) throw new IllegalArgumentException();
+          hasQueryPoint = true;
+          pair = URLDecoder.decode(field[1], "UTF-8");
           int index = pair.indexOf('(');
           if (index >= 0 && pair.endsWith(")")) {
-            String label = pair.substring(index + 1, pair.length() - 1).replace('+', ' ').trim();
+            String label = pair.substring(index + 1, pair.length() - 1).trim();
             if (!label.isBlank()) name = label;
             pair = pair.substring(0, index);
           }
-          break;
         }
       }
       String[] fields = pair.split(",", -1);
       if (fields.length != 2) throw new IllegalArgumentException();
       return new PlaceResult(
           name, "WGS84 · 地图链接", CoordinateSystem.WGS84.parse(fields[1], fields[0]), "本地");
-    } catch (IllegalArgumentException invalid) {
+    } catch (IllegalArgumentException | UnsupportedEncodingException invalid) {
       throw new IllegalArgumentException("请粘贴含有效经纬度的 geo 链接");
     }
   }

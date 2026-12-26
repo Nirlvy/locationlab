@@ -303,6 +303,20 @@ final class PlaceSearchClient implements AutoCloseable {
         Math.max(0, nextPhotonRequest - now));
   }
 
+  static Request buildRequest(HttpUrl url, boolean share) {
+    return new Request.Builder()
+        .url(url)
+        .header(
+            "User-Agent",
+            "DingDian/"
+                + BuildConfig.VERSION_NAME
+                + " (Android; "
+                + BuildConfig.APPLICATION_ID
+                + ")")
+        .header("Accept", share ? "text/html" : "application/json")
+        .build();
+  }
+
   private void request(
       Batch owner,
       Source source,
@@ -310,15 +324,7 @@ final class PlaceSearchClient implements AutoCloseable {
       boolean share,
       BiConsumer<List<PlaceResult>, String> done) {
     String label = share ? "高德分享" : source.label;
-    Request request =
-        new Request.Builder()
-            .url(url)
-            .header(
-                "User-Agent",
-                "DingDian/" + BuildConfig.VERSION_NAME + " (Android; dev.nirlvy.locationlab)")
-            .header("Accept", share ? "text/html" : "application/json")
-            .build();
-    Call call = HTTP.newCall(request);
+    Call call = HTTP.newCall(buildRequest(url, share));
     calls.add(call);
     call.enqueue(
         new okhttp3.Callback() {

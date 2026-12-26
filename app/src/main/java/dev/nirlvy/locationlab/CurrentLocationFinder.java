@@ -91,9 +91,7 @@ public final class CurrentLocationFinder {
                 private boolean delivered;
 
                 public void onLocationChanged(Location location) {
-                  if (delivered) return;
-                  delivered = true;
-                  receive(token, location);
+                  if (!delivered) delivered = receive(token, location);
                 }
 
                 public void onProviderDisabled(String name) {
@@ -147,13 +145,14 @@ public final class CurrentLocationFinder {
     }
   }
 
-  private void receive(int token, Location location) {
-    if (!running || token != generation) return;
-    remaining--;
+  // Return false only if a continuous listener should keep waiting for a usable reading.
+  private boolean receive(int token, Location location) {
+    if (!running || token != generation) return true;
     if (location != null) {
       boolean mock = LocationSources.mock(location);
       sawMock |= mock;
       long age = SystemClock.elapsedRealtimeNanos() - location.getElapsedRealtimeNanos();
+      Coordinate point = null;
       if (!mock
           && location.getElapsedRealtimeNanos() > 0
           && age >= 0
@@ -161,20 +160,24 @@ public final class CurrentLocationFinder {
           && location.hasAccuracy()
           && Float.isFinite(location.getAccuracy())
           && location.getAccuracy() >= 0) {
-        Coordinate point = null;
         try {
           point = new Coordinate(location.getLatitude(), location.getLongitude());
         } catch (IllegalArgumentException ignored) {
         }
-        if (point != null && (best == null || location.getAccuracy() < bestAccuracy)) {
-          if (best == null) handler.postDelayed(acceptBest, 2500);
-          best = point;
-          bestAccuracy = location.getAccuracy();
-        }
+      }
+      // On Android 9–11 a stale or incomplete first fix can precede a fresh update.
+      // getCurrentLocation is single-shot, and a mock fix must never become a bookmark.
+      if (point == null && !mock && Build.VERSION.SDK_INT < 31) return false;
+      if (point != null && (best == null || location.getAccuracy() < bestAccuracy)) {
+        if (best == null) handler.postDelayed(acceptBest, 2500);
+        best = point;
+        bestAccuracy = location.getAccuracy();
       }
     }
+    remaining--;
     if (best != null && (remaining <= 0 || bestAccuracy <= 25)) finishBest();
     else if (remaining <= 0) fail(sawMock ? "系统仍返回模拟位置，请停止模拟后重新获取" : "未取得新鲜有效的位置，请到信号较好的位置重试");
+    return true;
   }
 
   private void finishBest() {

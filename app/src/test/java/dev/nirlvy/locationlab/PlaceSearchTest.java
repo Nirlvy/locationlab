@@ -89,6 +89,48 @@ public class PlaceSearchTest {
   }
 
   @Test
+  public void typographicCoordinatesNeverFallThroughToOnlinePlaceSearch() {
+    var expected = new Coordinate(51.5072, -0.1276);
+    assertEquals(
+        expected, PlaceQuery.local("WGS84 −0.1276,\u00a051.5072", CoordinateSystem.GCJ02).point());
+    assertEquals(
+        expected, PlaceQuery.local("-0.1276\u202f51.5072", CoordinateSystem.WGS84).point());
+    for (String input : List.of("121.5；31.25", "GPS 121.5; 31.25")) {
+      assertThrows(
+          input,
+          IllegalArgumentException.class,
+          () -> PlaceQuery.local(input, CoordinateSystem.GCJ02));
+    }
+    assertNull(PlaceQuery.local("滨江路 123 号", CoordinateSystem.WGS84));
+  }
+
+  @Test
+  public void geoLinksDecodeIndividualValuesWithoutTreatingLabelTextAsAnotherPoint() {
+    var wgs = new Coordinate(31.25, 121.5);
+    var datum = CoordinateSystem.GCJ02;
+    var labeled = PlaceQuery.local("geo:0,0?z=15&q=31.25%2C121.5(A%26B+%2B+C)", datum);
+    assertEquals(wgs, labeled.point());
+    assertEquals("A&B + C", labeled.name());
+    assertEquals(wgs, PlaceQuery.local("geo:31.25,121.5?label=A%26q%3D0%2C0", datum).point());
+  }
+
+  @Test
+  public void geoLinksWithMissingOrCompetingQueryPointsStayLocalAndAreRejected() {
+    for (String input :
+        List.of(
+            "geo:0,0?q",
+            "geo:0,0?q=",
+            "geo:0,0?q=31,121&q=32,122",
+            "geo:0,0?q=31,121&%71=32,122",
+            "geo:0,0?q=31,121&q")) {
+      assertThrows(
+          input,
+          IllegalArgumentException.class,
+          () -> PlaceQuery.local(input, CoordinateSystem.GCJ02));
+    }
+  }
+
+  @Test
   public void malformedCoordinatesAndLinksAreNeverTreatedAsNetworkQueries() {
     for (String input :
         List.of(
