@@ -1,6 +1,8 @@
 # 定点 · LocationLab
 
-定点是 Android 固定位置测试工具。**0.3.7（26）** 支持 Android 9 及以上的 ARM 64 位和 32 位设备。安装一个 APK 即可使用地图选点、多源搜索、收藏和内置定位诊断。
+定点是 Android 固定位置测试工具。当前源码构建的 APK 要求 **Android 9 及以上，且系统支持 ARM64（`arm64-v8a`）**。安装一个 APK 即可使用地图选点、多源搜索、收藏和内置定位诊断。
+
+**仅支持 32 位应用的设备**请保留或下载 [已发布的 0.3.7（26）](https://github.com/Nirlvy/locationlab/releases/tag/v0.3.7)。该发布页中的 APK 同时包含 ARM32 和 ARM64 地图库。此后从源码或 Actions 构建的 APK 只包含 ARM64 地图库。
 
 [下载最新正式版](https://github.com/Nirlvy/locationlab/releases/latest) · [查看发布记录](https://github.com/Nirlvy/locationlab/releases) · [构建与发布](https://github.com/Nirlvy/locationlab/actions/workflows/publish-locationlab.yml)
 
@@ -167,7 +169,9 @@
 
 ### 未发布 · 2026-12-26
 
-基于 [0.3.7 的主分支提交](https://github.com/Nirlvy/locationlab/commit/924a38b289747910e0fcee150783c2b9092d1fcf) 复审。以下修复仅在开发分支，版本、包名、签名配置和支持的 ARM 架构均未变。
+以下改动基于 [0.3.7 的发布提交](https://github.com/Nirlvy/locationlab/commit/924a38b289747910e0fcee150783c2b9092d1fcf)，尚未包含在 0.3.7 发布页的 APK 中。包名、签名配置和最低 Android 版本保持不变。
+
+**架构变更**。移除 `armeabi-v7a`，Debug 和 Release 只打包 `arm64-v8a`。签名前检查 ARM64 地图库、ELF 架构和 16 KB 对齐。用同一套应用代码对比，未签名 Release 从 32.27 MB 减至 22.66 MB，原 ARM64 地图库内容不变。
 
 | 优先级 | 复现条件和原表现 | 修复后的验收结果 |
 | --- | --- | --- |
@@ -178,7 +182,7 @@
 | 中 | 640 × 320 dp 横屏预留 24 dp 顶部空间后，结果区高度为零 | 可用高度不足时，筛选栏随结果滚动，收藏按钮可以完整显示 |
 | 低 | 包名迁移后，搜索和分享请求仍报告旧包名 | 请求头随当前构建的包名和版本更新 |
 
-**本地验证**通过 88 项常规单元测试、43 项 Robolectric 用例、27 项模拟授权与事件脚本检查、4 项发布元数据测试。Robolectric 覆盖 Android 9、10、15，含一次联网样例，验证环球港、嘉兴乌镇和高德公开短链。Debug 和未签名 Release 构建通过，APK 文件与原生库对齐检查通过。主程序 Lint 有 4 条已有警告，涉及旧系统常量、Gradle 版本和界面文字，三个模块均无错误。
+**本地验证**通过 88 项常规单元测试、43 项 Robolectric 用例、27 项模拟授权与事件脚本检查、4 项发布元数据测试和 5 项 APK 架构测试。Robolectric 覆盖 Android 9、10、15，含一次联网样例，验证环球港、嘉兴乌镇和高德公开短链。Debug 和未签名 Release 构建通过，APK 文件与原生库对齐检查通过，旧双架构包被新校验拦截。主程序 Lint 有 4 条已有警告，涉及旧系统常量、Gradle 版本和界面文字，三个模块均无错误。
 
 **真机验证待完成**。在测试机上打开系统定位并允许精确位置，先不在开发者选项里选择定点。点击开始应引导到设置，授权返回后应等用户手动启动。撤权再停止，恢复授权后确认可以清理。停止后在收藏夹获取当前位置，旋转屏幕再取消保存，核对地图选点和最近选择保持不变。本轮未测试需密钥的在线服务和第三方应用。
 
@@ -190,7 +194,8 @@ Windows 下使用 PowerShell 7、JDK 17、Android SDK Platform 37 和 Build Tool
 # 无需本地签名材料即可检查单元测试、未签名 Release 和 Lint
 ./build.ps1 -Tasks @('-PunsignedRelease=true', ':core:test', ':app:testDebugUnitTest', ':app:assembleRelease', ':app:lintRelease', ':probe:lintRelease', ':access:lintRelease')
 ./scripts/tests/mock-location.test.ps1
-python -B -m unittest scripts.tests.test_release_metadata
+python -B -m unittest scripts.tests.test_release_metadata scripts.tests.test_verify_apk
+python -B scripts/verify_apk.py app/build/outputs/apk/release/app-release-unsigned.apk
 
 # 可选的搜索、收藏和定位授权测试，首次运行需下载 Robolectric 依赖
 $uiTests = @('-PunsignedRelease=true', '-I', 'scripts/tests/search-ui.gradle', ':app:testDebugUnitTest', '--tests', '*SearchScreenTest', '--tests', '*LocationAccessTest')
