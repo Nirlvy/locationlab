@@ -10,8 +10,11 @@ public class MockProvidersTest {
   private final Fake driver = new Fake();
   private final MockProviders session = new MockProviders(driver, Set.of());
 
-  private static final class Fake implements MockProviders.Driver {
+  static final class Fake implements MockProviders.Driver {
     boolean allowed = true, failStorage, revokeOnRemove;
+    boolean revokeOnAdd, absentAfterRevocation;
+    List<String> attempts = new ArrayList<>();
+    Set<String> busy = new HashSet<>(), offline = new HashSet<>();
     Set<String> record = Set.of();
     Set<String> disabled = new HashSet<>(), unreadable = new HashSet<>();
     List<String> enabled = new ArrayList<>();
@@ -26,13 +29,17 @@ public class MockProvidersTest {
     }
 
     public void add(String name) {
+      attempts.add(name);
       if (unsupported.contains(name)) throw new UnsupportedOperationException();
+      if (busy.contains(name)) throw new IllegalStateException();
       installed.add(name);
+      if (revokeOnAdd) allowed = false;
     }
 
     public void publish(String name) {
       if (!installed.contains(name)) throw new IllegalArgumentException();
       assertTrue(record.contains(name));
+      if (offline.contains(name)) throw new IllegalStateException();
       sent.add(name);
     }
 
@@ -51,6 +58,7 @@ public class MockProvidersTest {
       if (revokeOnRemove) {
         // Some implementations silently ignore removeTestProvider after the app-op changes.
         allowed = false;
+        if (absentAfterRevocation) throw new IllegalArgumentException();
         return;
       }
       if (failRemove.contains(name)) throw new SecurityException();
@@ -61,6 +69,120 @@ public class MockProvidersTest {
       if (failStorage) throw new IllegalStateException("disk full");
       record = owned;
     }
+  }
+
+  @Test
+  public void temporaryStartupFailureNeedsUserActionAndRecoversOnlyTheMissingChannel() {
+    driver.busy.add("fused");
+    session.start(ALL);
+    assertEquals(Set.copyOf(ALL), session.requested());
+    assertTrue(session.canRetry());
+    driver.busy.clear();
+    for (int i = 0; i < 12; i++) session.push(true);
+    assertEquals(ALL, driver.attempts);
+    assertEquals(Set.of("gps", "network"), driver.record);
+
+    driver.sent.clear();
+    driver.attempts.clear();
+    session.push(false, true);
+    assertEquals(List.of("fused"), driver.attempts);
+    assertEquals(3, driver.sent.size());
+    assertEquals(Set.copyOf(ALL), Set.copyOf(driver.sent));
+    assertEquals(Set.copyOf(ALL), driver.record);
+    assertTrue(session.warnings().isEmpty());
+    assertFalse(session.canRetry());
+    session.push(false, true);
+    assertEquals(List.of("fused"), driver.attempts);
+    session.cleanup();
+    assertTrue(driver.installed.isEmpty());
+    assertTrue(driver.record.isEmpty());
+  }
+
+  @Test
+  public void runtimeFailureGetsOnlyOneAttemptPerLaterConfirmation() {
+    session.start(ALL);
+    driver.offline.add("network");
+    session.push(false, true);
+    assertTrue(session.canRetry());
+    assertEquals(ALL, driver.attempts);
+    assertEquals(Set.of("gps", "fused"), driver.record);
+    driver.attempts.clear();
+    session.push(true, true);
+    assertEquals(List.of("network"), driver.attempts);
+    assertEquals(Set.of("gps", "fused"), driver.installed);
+    assertEquals(driver.installed, driver.record);
+    assertTrue(session.canRetry());
+    driver.offline.clear();
+    session.push(true);
+    assertEquals(List.of("network"), driver.attempts);
+    session.push(false, true);
+    assertEquals(List.of("network", "network"), driver.attempts);
+    assertEquals(Set.copyOf(ALL), driver.record);
+    assertFalse(session.canRetry());
+  }
+
+  @Test
+  public void unsupportedOrDeniedChannelsAreNotRetriedEvenAfterATemporaryFailure() {
+    driver.busy.add("fused");
+    driver.failEnable.add("network");
+    session.start(ALL);
+    driver.attempts.clear();
+    driver.unsupported.add("fused");
+    session.push(false, true);
+    assertFalse(session.canRetry());
+    driver.unsupported.clear();
+    driver.busy.clear();
+    driver.failEnable.clear();
+    session.push(true, true);
+    assertEquals(List.of("fused"), driver.attempts);
+    assertEquals(Set.of("gps"), driver.record);
+    assertTrue(session.warnings().contains("不支持"));
+    assertTrue(session.warnings().contains("SecurityException"));
+  }
+
+  @Test
+  public void revocationBeforeOrDuringRetryDoesNotLoseNewlyOwnedProvider() {
+    driver.busy.add("fused");
+    session.start(ALL);
+    driver.busy.clear();
+    driver.allowed = false;
+    driver.sent.clear();
+    assertThrows(SecurityException.class, () -> session.push(false, true));
+    assertEquals(ALL, driver.attempts);
+    driver.allowed = true;
+    driver.revokeOnAdd = true;
+    assertThrows(SecurityException.class, () -> session.push(false, true));
+    assertTrue(driver.sent.isEmpty());
+    session.cleanup();
+    assertEquals(Set.copyOf(ALL), driver.record);
+    assertEquals(driver.record, driver.installed);
+    assertFalse(session.canRetry());
+    driver.allowed = true;
+    var restarted = new MockProviders(driver, driver.record);
+    assertThrows(IllegalStateException.class, () -> restarted.push(false, true));
+    restarted.cleanup();
+    assertTrue(driver.installed.isEmpty());
+    assertTrue(driver.record.isEmpty());
+  }
+
+  @Test
+  public void failedRollbackOfRetryRequiresCleanupBeforeAnyNewStart() {
+    driver.busy.add("fused");
+    session.start(ALL);
+    driver.busy.clear();
+    driver.offline.add("fused");
+    driver.failRemove.add("fused");
+    assertThrows(IllegalStateException.class, () -> session.push(false, true));
+    assertFalse(session.canRetry());
+    assertEquals(Set.copyOf(ALL), driver.record);
+    assertThrows(IllegalStateException.class, () -> session.push(false, true));
+    session.cleanup();
+    assertEquals(Set.of("fused"), driver.record);
+    assertThrows(IllegalStateException.class, () -> session.start(ALL));
+    driver.failRemove.clear();
+    session.cleanup();
+    assertTrue(driver.installed.isEmpty());
+    assertTrue(driver.record.isEmpty());
   }
 
   @Test
@@ -169,6 +291,20 @@ public class MockProvidersTest {
     var restarted = new MockProviders(driver, driver.record);
     restarted.cleanup();
     assertFalse(restarted.needsCleanup());
+    assertTrue(driver.installed.isEmpty());
+    assertTrue(driver.record.isEmpty());
+  }
+
+  @Test
+  public void missingProviderErrorDuringRevocationStillRequiresCleanup() {
+    session.start(ALL);
+    driver.revokeOnRemove = driver.absentAfterRevocation = true;
+    session.cleanup();
+    assertEquals(Set.copyOf(ALL), driver.record);
+    assertTrue(session.needsCleanup());
+    driver.revokeOnRemove = false;
+    driver.allowed = true;
+    session.cleanup();
     assertTrue(driver.installed.isEmpty());
     assertTrue(driver.record.isEmpty());
   }

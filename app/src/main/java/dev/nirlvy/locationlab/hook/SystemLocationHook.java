@@ -5,6 +5,7 @@ import android.location.Location;
 import android.os.*;
 import de.robv.android.xposed.*;
 import dev.nirlvy.locationlab.MockFix;
+import dev.nirlvy.locationlab.RootTestScope;
 import dev.nirlvy.locationlab.SessionProvider;
 import dev.nirlvy.locationlab.SessionStore;
 import dev.nirlvy.locationlab.core.Coordinate;
@@ -20,9 +21,14 @@ import java.util.function.Function;
 
 /** Per-recipient copies inside the system location service; never changes the provider's cache. */
 final class SystemLocationHook {
-  private record State(Coordinate point, long beat, int ownerUid, Set<Integer> providerUids) {}
+  private record State(
+      Coordinate point,
+      long beat,
+      int ownerUid,
+      Set<Integer> providerUids,
+      RootTestScope audience) {}
 
-  private static final State OFF = new State(null, 0, -1, Set.of());
+  private static final State OFF = new State(null, 0, -1, Set.of(), null);
   private static volatile State state = OFF;
   private static final AtomicBoolean started = new AtomicBoolean();
   private static final AtomicInteger replacements = new AtomicInteger();
@@ -149,6 +155,7 @@ final class SystemLocationHook {
   private static boolean eligible(Object manager, Object identity, Object request, State s) {
     int uid = (int) XposedHelpers.callMethod(identity, "getUid");
     String pkg = (String) XposedHelpers.callMethod(identity, "getPackageName");
+    if (!s.audience.permits(uid, pkg)) return false;
     boolean bypass = (boolean) XposedHelpers.callMethod(request, "isBypass");
     Object emergencyHelper = XposedHelpers.getObjectField(manager, "mEmergencyHelper");
     boolean emergency = (boolean) XposedHelpers.callMethod(emergencyHelper, "isInEmergency", 0L);
@@ -157,10 +164,10 @@ final class SystemLocationHook {
   }
 
   private static State snapshot(Object service, Bundle result) {
-    if (result == null
-        || !result.getBoolean("active")
-        || !"all".equals(result.getString("scope"))
-        || result.getInt("owner_uid", -1) < 0) return OFF;
+    if (result == null || !result.getBoolean("active") || result.getInt("owner_uid", -1) < 0)
+      return OFF;
+    RootTestScope audience = RootTestScope.readFrom(result, result.getInt("owner_uid"));
+    if (audience == null) return OFF;
     // Resolve provider identities outside the listener locks. Never feed a provider its
     // own simulated input: another provider could otherwise cache that copy as a new fix.
     Set<Integer> excluded = new HashSet<>();
@@ -174,7 +181,8 @@ final class SystemLocationHook {
         new Coordinate(result.getDouble("lat", Double.NaN), result.getDouble("lon", Double.NaN)),
         result.getLong("beat"),
         result.getInt("owner_uid"),
-        Set.copyOf(excluded));
+        Set.copyOf(excluded),
+        audience);
   }
 
   // Use the normal active-registration multiplexer. acceptLocationChange still enforces
@@ -217,7 +225,7 @@ final class SystemLocationHook {
                   ? XposedHelpers.findClassIfExists(
                       "android.location.LocationResult", Location.class.getClassLoader())
                   : null;
-          private long reportedSession;
+          private long reportedSession, reportedPoint;
           private int accepted;
 
           @Override
@@ -232,6 +240,7 @@ final class SystemLocationHook {
                 report.putInt("system_replacements", replacements.getAndSet(0));
                 report.putString("system_error", error);
                 report.putLong("periodic_session", reportedSession);
+                report.putLong("periodic_applied", reportedPoint);
                 report.putInt("periodic_count", accepted);
               }
               accepted = 0;
@@ -248,6 +257,7 @@ final class SystemLocationHook {
               State s = live();
               if (s != null && resultType != null && result.getBoolean("periodic")) {
                 reportedSession = result.getLong("started");
+                reportedPoint = result.getLong("applied");
                 try {
                   for (String name : new String[] {"gps", "network", "fused"}) {
                     accepted += offer(service, resultType, name, s);

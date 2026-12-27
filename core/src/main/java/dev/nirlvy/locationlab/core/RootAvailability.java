@@ -16,6 +16,13 @@ public final class RootAvailability {
     }
   }
 
+  /** One observation for all decisions in the same service tick or UI refresh. */
+  public record Snapshot(State state, boolean periodic, int routes) {
+    public boolean allows(LocationMode mode) {
+      return mode != null && (!mode.usesModule || state.ready());
+    }
+  }
+
   private final String version;
   private long systemSeen, appSeen;
   private boolean compatible, periodic;
@@ -47,15 +54,21 @@ public final class RootAvailability {
     return compatible ? State.NO_ROUTES : State.VERSION_MISMATCH;
   }
 
+  public synchronized Snapshot snapshot(long now) {
+    State current = state(now);
+    boolean system = current == State.SYSTEM;
+    return new Snapshot(current, system && periodic, system ? routes : 0);
+  }
+
   public boolean allows(LocationMode mode, long now) {
-    return mode != null && (!mode.usesModule || state(now).ready());
+    return snapshot(now).allows(mode);
   }
 
-  public synchronized boolean periodic(long now) {
-    return state(now) == State.SYSTEM && periodic;
+  public boolean periodic(long now) {
+    return snapshot(now).periodic();
   }
 
-  public synchronized int routes(long now) {
-    return state(now) == State.SYSTEM ? routes : 0;
+  public int routes(long now) {
+    return snapshot(now).routes();
   }
 }

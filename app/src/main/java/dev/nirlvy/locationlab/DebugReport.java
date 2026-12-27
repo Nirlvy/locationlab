@@ -39,7 +39,9 @@ final class DebugReport {
         + BuildConfig.VERSION_NAME
         + "\n最近会话模式 "
         + (mode == null ? "暂无记录" : mode.id)
-        + "\n系统定时受理 "
+        + "\n当前点定时受理 "
+        + prefs.getLong("periodic_point_count", 0)
+        + "\n本次会话累计受理 "
         + prefs.getLong("periodic_count", 0)
         + "\n应用回调 "
         + prefs.getLong("hook_callbacks", 0)

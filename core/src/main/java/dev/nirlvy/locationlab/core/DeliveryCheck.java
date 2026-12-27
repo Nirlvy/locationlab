@@ -4,6 +4,9 @@ package dev.nirlvy.locationlab.core;
 public final class DeliveryCheck {
   private DeliveryCheck() {}
 
+  public static final long MAX_AGE_MILLIS = 3500;
+  public static final double MAX_DISTANCE_METRES = 1.0;
+
   public enum Result {
     MATCH,
     DEVIATION,
@@ -21,7 +24,8 @@ public final class DeliveryCheck {
 
   public static Result compareFix(long now, long applied, long recorded, double metres) {
     if (recorded <= 0 || !Double.isFinite(metres) || metres < 0) return Result.MISSING;
-    if (recorded < applied || recorded > now || now - recorded > 3500) return Result.STALE;
-    return metres <= 1.0 ? Result.MATCH : Result.DEVIATION;
+    if (recorded < applied || recorded > now || now - recorded > MAX_AGE_MILLIS)
+      return Result.STALE;
+    return metres <= MAX_DISTANCE_METRES ? Result.MATCH : Result.DEVIATION;
   }
 }

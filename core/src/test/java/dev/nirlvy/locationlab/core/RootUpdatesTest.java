@@ -26,6 +26,29 @@ public class RootUpdatesTest {
   }
 
   @Test
+  public void changingPointRetainsSubscriptionsButRequiresNewSamples() {
+    RootUpdates updates = new RootUpdates();
+    assertFalse(updates.subscribed());
+    updates.begin(1000);
+    updates.expect("gps", "");
+    updates.expect("network", "设备不支持");
+    updates.received("gps", 1001, 1002);
+    updates.received("gps", 1200, 1200);
+    updates.pointChanged(1200);
+    updates.received("gps", 1199, 1201);
+    updates.received("gps", 1200, 1201);
+    assertTrue(updates.subscribed());
+    assertTrue(updates.summary(1201).contains("等待新数据"));
+    assertTrue(updates.report(1201).contains("gps · 尚无新数据"));
+    assertTrue(updates.report(1201).contains("network · 设备不支持"));
+    updates.received("gps", 1202, 1203);
+    assertTrue(updates.report(1203).contains("gps · 1 次"));
+    updates.stop();
+    updates.pointChanged(1300);
+    assertFalse(updates.subscribed());
+  }
+
+  @Test
   public void rootChecksIncomingFixesButMockChecksStillRequireThePlatformFlag() {
     assertEquals(DeliveryCheck.Result.MATCH, DeliveryCheck.compareFix(5010, 5000, 5001, 0.5));
     assertEquals(DeliveryCheck.Result.DEVIATION, DeliveryCheck.compareFix(5010, 5000, 5001, 1.5));

@@ -36,6 +36,7 @@ public final class MainActivity extends Activity {
   private List<PlaceResult> favorites = List.of();
   private CurrentLocationFinder currentFinder;
   private boolean pendingCurrentPermission, locateOnResume, saveAfterLocate;
+  private boolean awaitingCleanup;
   private org.maplibre.android.maps.MapView libreView;
   private org.maplibre.android.maps.MapLibreMap libreMap;
   private boolean cameraMove = false, creating = true, resumed = false, cameraInitialized = false;
@@ -282,7 +283,7 @@ public final class MainActivity extends Activity {
     targetSummary = text("", 11);
     targetSummary.setTextColor(accent);
     targetSummary.setGravity(Gravity.CENTER_VERTICAL);
-    targetSummary.setMinHeight(dp(32));
+    targetSummary.setMinHeight(dp(44));
     targetSummary.setOnClickListener(
         v -> {
           if (mode.usesMock && SessionStore.active(this)) PositionCheck.show(this, ui);
@@ -301,6 +302,7 @@ public final class MainActivity extends Activity {
     start.setOnClickListener(v -> startLocation());
     actions.addView(start, new LinearLayout.LayoutParams(0, dp(52), 1));
     stop = button("停止");
+    stop.setPadding(dp(6), 0, dp(6), 0);
     stop.setOnClickListener(v -> stopSession());
     LinearLayout.LayoutParams stopParams = new LinearLayout.LayoutParams(dp(82), dp(52));
     stopParams.leftMargin = dp(10);
@@ -330,6 +332,7 @@ public final class MainActivity extends Activity {
   }
 
   private void stopSession() {
+    awaitingCleanup = true;
     SessionStore.stop(this, "");
     try {
       startService(
@@ -587,22 +590,35 @@ public final class MainActivity extends Activity {
     accessDialog.refresh();
     if (modeDialog != null) modeDialog.refresh();
     var p = SessionStore.prefs(this);
-    long now = SystemClock.elapsedRealtime();
-    var connection = SessionStore.modules.state(now);
-    boolean moduleMissing = mode.usesModule && !connection.ready();
-    boolean systemConnected = connection == RootAvailability.State.SYSTEM;
+    var connection = SessionStore.currentConnection();
+    boolean systemConnected = connection.state() == RootAvailability.State.SYSTEM;
     boolean active = SessionStore.active(this);
+    var scope = active ? SessionStore.audience : RootTestScope.selected(this);
+    boolean limited = mode.usesModule && scope.restricted();
+    boolean moduleMissing = !connection.allows(mode) || (limited && !systemConnected);
     targetSummary.setVisibility(
         active && mode.usesMock || mode.usesModule ? View.VISIBLE : View.GONE);
     targetSummary.setText(
         active && mode.usesMock
             ? "核对模拟位置  ›"
-            : moduleMissing
-                ? "查看 Root 启用方法  ›"
-                : systemConnected ? "系统框架已连接 · 查看作用范围  ›" : "仅应用模块已连接 · 查看作用范围  ›");
+            : limited
+                ? "仅测试 " + scope.pkg() + "  ›"
+                : moduleMissing
+                    ? "查看 Root 启用方法  ›"
+                    : systemConnected ? "系统框架已连接 · 未限定应用  ›" : "仅应用模块已连接 · 查看作用范围  ›");
     boolean stalled = !active && SessionStore.running();
-    boolean googlePending = GoogleMockController.get(this).needsCleanup();
+    var google = GoogleMockController.get(this);
+    boolean googlePending = google.needsCleanup();
     boolean systemPending = !p.getStringSet("owned", Set.of()).isEmpty();
+    boolean pending = !active && !stalled && (systemPending || googlePending);
+    boolean cleaning = pending && !systemPending && google.cleanupInProgress();
+    if (pending) awaitingCleanup = true;
+    else if (awaitingCleanup && !stalled) {
+      if (!active && p.getString("error", "").isBlank())
+        toast(mode.usesMock ? "已停止，模拟通道已清理" : "已停止定位会话");
+      awaitingCleanup = false;
+    }
+    targetSummary.setEnabled(!pending);
     boolean dirty = active && !candidate.near(SessionStore.point(this));
     if (!candidate.near(namedPoint)) {
       placeName = "地图选点";
@@ -627,45 +643,57 @@ public final class MainActivity extends Activity {
               case ROOT -> "仅 Root 模块 ▾";
               case MOCK -> "无 Root 模式 ▾";
             });
-    modeButton.setEnabled(!active && !stalled);
+    modeButton.setEnabled(!active && !stalled && !pending);
     modeButton.setAlpha(modeButton.isEnabled() ? 1f : .65f);
     start.setText(
         stalled
             ? "等待恢复"
             : active ? (dirty ? "更新定位" : mode == LocationMode.ROOT ? "会话已开启" : "定位已开启") : "开始定位");
-    start.setEnabled(!moduleMissing && !stalled && (!active || dirty));
+    start.setEnabled(!moduleMissing && !stalled && !pending && (!active || dirty));
     start.setAlpha(start.isEnabled() ? 1f : .6f);
-    stop.setEnabled(active || stalled || systemPending || googlePending);
+    stop.setText(cleaning ? "清理中" : "停止");
+    stop.setTextColor(pending && !cleaning ? accent : foreground);
+    stop.setContentDescription(pending && !cleaning ? "停止并重试清理" : stop.getText());
+    stop.setEnabled(active || stalled || (pending && !cleaning));
     stop.setAlpha(stop.isEnabled() ? 1f : .45f);
     String message;
     if (stalled) message = "定位更新中断，请检查后台运行权限，或点停止后重试";
-    else if (active && dirty) message = "新位置待应用 · 运行中：" + format(SessionStore.point(this));
-    else if (active && mode == LocationMode.ROOT) {
+    else if (active && dirty) {
+      message = "新位置待应用 · 运行中：" + format(SessionStore.point(this));
+      if (mode.usesModule && !connection.periodic())
+        message += "\n" + SessionStore.rootProgress(p, connection);
+    } else if (active && mode == LocationMode.ROOT) {
       message =
-          DebugOptions.enabled(this)
-              ? SessionStore.rootStatus(p, now, false)
-              : SessionStore.periodic(now)
-                  ? "系统模块正在运行 · 请在目标应用核对"
-                  : SessionStore.rootStatus(p, now, false);
+          connection.periodic() && !DebugOptions.enabled(this)
+              ? "系统模块正在运行 · 请在目标应用核对"
+              : SessionStore.rootStatus(p, connection, false);
     } else if (active) {
       String warning = p.getString("provider_warning", "");
       message = "正在模拟位置" + (warning.isBlank() ? " · 可随时停止" : "\n" + warning);
+      if (p.getBoolean("provider_retryable", false)) message += "\n可在「核对模拟位置」中重试";
       if (SessionStore.longestGap() > 3500) message += "\n检测到定位停更，请检查后台耗电设置";
     } else if (systemPending || googlePending) {
-      message =
-          !p.getString("error", "").isBlank()
-              ? p.getString("error", "")
-              : systemPending ? "模拟通道待清理，请保留模拟位置授权并点停止" : GoogleMockController.get(this).status();
+      if (systemPending) {
+        message = p.getString("error", "");
+        if (message.isBlank()) message = "模拟通道待清理，请保留模拟位置授权并点停止";
+        if (googlePending) message += "\n" + google.status();
+      } else message = google.status();
+    } else if (limited && !systemConnected) {
+      message = "限定测试范围需要连接系统模块。可在设置中查看 Root 测试范围。";
     } else if (moduleMissing) {
-      message = SessionStore.moduleIssue(connection) + "，可切换到无 Root 模式";
+      message = SessionStore.moduleIssue(connection.state()) + "，可切换到无 Root 模式";
     } else if (mode == LocationMode.ROOT && p.getString("error", "").isBlank()) {
-      message = SessionStore.periodic(now) ? "支持定时更新 · 无需模拟位置授权" : "等待定位请求 · 无需模拟位置授权";
+      message = connection.periodic() ? "支持定时更新 · 无需模拟位置授权" : "依赖定位源更新 · 无需模拟位置授权";
     } else
       message = p.getString("error", "").isBlank() ? "拖动地图或搜索地点，准备好后开始" : p.getString("error", "");
     status.setText(message);
   }
 
   private void chooseMode() {
+    if (!SessionStore.running() && SessionStore.needsCleanup(this)) {
+      renderStatus();
+      return;
+    }
     if (modeDialog != null) modeDialog.dismiss();
     modeDialog =
         new ModeDialog(
@@ -767,7 +795,11 @@ public final class MainActivity extends Activity {
 
   private void startLocation() {
     cancelCurrentLocation();
-    if (!SessionStore.modules.allows(mode, SystemClock.elapsedRealtime())) {
+    if (!SessionStore.running() && SessionStore.needsCleanup(this)) {
+      renderStatus();
+      return;
+    }
+    if (!SessionStore.currentConnection().allows(mode)) {
       chooseMode();
       return;
     }
@@ -839,19 +871,16 @@ public final class MainActivity extends Activity {
           + (active && gap > 0 ? String.format(Locale.ROOT, "\n本次最长更新间隔 %.1f 秒", gap / 1000.0) : "")
           + (active && gap > 3500 ? "\n更新出现中断，请查看定点的后台运行权限。" : "");
     }
-    boolean connected =
-        SessionStore.modules.state(SystemClock.elapsedRealtime()) == RootAvailability.State.SYSTEM;
+    var connection = SessionStore.currentConnection();
+    boolean connected = connection.state() == RootAvailability.State.SYSTEM;
     String framework =
         "仅 Root 模块 · "
-            + (SessionStore.periodic(SystemClock.elapsedRealtime())
+            + (connection.periodic()
                 ? "每秒向有效请求提供带模拟标记的位置，系统按请求条件决定是否投递。"
                 : "未接入定时更新。连接模块后将主动请求系统定位，等待可用数据。")
             + "\n系统模块："
             + (connected
-                ? BuildConfig.VERSION_NAME
-                    + " · 接入 "
-                    + SessionStore.modules.routes(SystemClock.elapsedRealtime())
-                    + "/3 类接口"
+                ? BuildConfig.VERSION_NAME + " · 接入 " + connection.routes() + "/3 类接口"
                 : "未收到系统框架报告")
             + "\n"
             + clientInfo();
@@ -859,7 +888,7 @@ public final class MainActivity extends Activity {
     return framework
         + (SessionStore.rootUpdates == null
             ? ""
-            : "\n" + SessionStore.rootStatus(p, SystemClock.elapsedRealtime(), true))
+            : "\n" + SessionStore.rootStatus(p, connection, true))
         + "\n"
         + SessionStore.screenStatus
         + "\n本次系统原有位置处理："
@@ -915,6 +944,12 @@ public final class MainActivity extends Activity {
     hold.setOnCheckedChangeListener(
         (v, value) -> config().edit().putBoolean(ScreenOffGuard.OPTION, value).apply());
     content.addView(settingNote("仅在定位运行时生效，可能增加耗电。停止定位后可更改。"));
+    Button scope = button("Root 测试范围");
+    scope.setEnabled(!SessionStore.running());
+    content.addView(scope);
+    TextView summary = settingNote(scopeSummary());
+    content.addView(summary);
+    scope.setOnClickListener(v -> chooseScope(summary));
     CheckBox debug = setting(content, "Debug", DebugOptions.enabled(this));
     content.addView(settingNote("开启后可查看定位回调、运行日志和诊断统计。关闭会清除诊断记录，不影响定位。"));
     LinearLayout tools = column();
@@ -941,6 +976,49 @@ public final class MainActivity extends Activity {
     content.addView(settingNote("定点 " + BuildConfig.VERSION_NAME));
     dialog.show();
     ui.styleDialog(dialog);
+  }
+
+  private String scopeSummary() {
+    var scope = RootTestScope.selected(this);
+    return (scope.restricted() ? "仅 " + scope.pkg() + "。需连接系统模块。" : "当前未限定测试应用。")
+        + "可限制为一个主动参与测试的调试应用。仅影响 Root 模式，停止定位后可更改。";
+  }
+
+  private void chooseScope(TextView summary) {
+    if (SessionStore.running()) {
+      toast("请停止定位后再更改测试范围");
+      return;
+    }
+    List<RootTestScope> options;
+    try {
+      options = RootTestScope.participants(this, null);
+    } catch (RuntimeException error) {
+      toast("无法读取测试应用，请检查系统应用可见性");
+      return;
+    }
+    options.add(0, RootTestScope.ALL);
+    String[] labels = new String[options.size()];
+    labels[0] = "原有范围 · 不额外限制接收应用";
+    for (int i = 1; i < options.size(); ++i) labels[i] = options.get(i).pkg();
+    var current = RootTestScope.selected(this);
+    ui.dialog()
+        .setTitle(options.size() == 1 ? "未发现声明参与测试的调试应用" : "Root 测试范围")
+        .setSingleChoiceItems(labels, options.indexOf(current), null)
+        .setNegativeButton("取消", null)
+        .setPositiveButton(
+            "确定",
+            (d, which) -> {
+              int checked = ((AlertDialog) d).getListView().getCheckedItemPosition();
+              if (checked < 0) return;
+              try {
+                options.get(checked).save(this);
+                summary.setText(scopeSummary());
+                renderStatus();
+              } catch (IllegalStateException unavailable) {
+                toast(unavailable.getMessage());
+              }
+            })
+        .show();
   }
 
   private CheckBox setting(LinearLayout parent, String label, boolean value) {
@@ -981,7 +1059,8 @@ public final class MainActivity extends Activity {
                 + "收藏和最近选择均保存在本机。收藏夹可直接获取当前位置，清空最近选择会保留收藏。\n\n"
                 + "仅 Root 模块向有效请求定时提供测试位置。系统不支持时会主动请求定位，可能增加耗电。系统定位需要在 LSPosed / Vector"
                 + " 勾选系统框架并重启，应用内适配需要勾选相应应用。\n\n"
-                + "本应用不上传模拟坐标日志。启用模块时，同一用户的普通应用可读取所选测试坐标。停止后外部读取不返回历史坐标，且不会自动恢复运行。")
+                + "本应用不上传模拟坐标日志。Root"
+                + " 默认范围内，同一用户的普通应用可读取测试坐标。设置中限定测试应用后，仅系统模块可为选中的应用提供测试位置。停止后外部读取不返回历史坐标，且不会自动恢复运行。")
         .setNeutralButton(
             "地图数据来源",
             (d, w) -> {

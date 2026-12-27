@@ -14,6 +14,7 @@ import dev.nirlvy.locationlab.access.LocationSources;
 import dev.nirlvy.locationlab.access.UiKit;
 import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.CoordinateSystem;
+import dev.nirlvy.locationlab.core.DeliveryCheck;
 import dev.nirlvy.locationlab.core.Lease;
 import dev.nirlvy.locationlab.core.LocationMode;
 import dev.nirlvy.locationlab.core.ModuleState;
@@ -180,8 +181,9 @@ public final class ProbeActivity extends Activity {
   private String comparison(Location fix, long now) {
     if (!reading || !sessionLive(now)) return "";
     long applied = diagnosis.getLong("applied", diagnosis.getLong("started"));
-    long time = fix.getElapsedRealtimeNanos() / 1000000;
-    if (time < applied || !Lease.alive(true, time, now, 5000)) return "等待新数据";
+    long time = fix.getElapsedRealtimeNanos() / 1_000_000;
+    if (time <= 0 || time > now) return "等待读数更新";
+    if (time < applied) return "已过期 · 本次选点前的读数";
     float[] distance = new float[1];
     Location.distanceBetween(
         diagnosis.getDouble("lat"),
@@ -189,7 +191,10 @@ public final class ProbeActivity extends Activity {
         fix.getLatitude(),
         fix.getLongitude(),
         distance);
-    return distance[0] <= 1 ? "坐标一致" : "坐标不一致";
+    DeliveryCheck.Result result = DeliveryCheck.compareFix(now, applied, time, distance[0]);
+    if (result == DeliveryCheck.Result.MISSING) return "无法比较坐标";
+    String position = distance[0] <= DeliveryCheck.MAX_DISTANCE_METRES ? "坐标一致" : "坐标不一致";
+    return result == DeliveryCheck.Result.STALE ? "已过期 · " + position : position;
   }
 
   private void renderChecks() {
@@ -207,11 +212,15 @@ public final class ProbeActivity extends Activity {
         summary.append(name).append(" · 等待回调\n");
         continue;
       }
-      double age = (SystemClock.elapsedRealtimeNanos() - fix.getElapsedRealtimeNanos()) / 1e9;
+      long recorded = fix.getElapsedRealtimeNanos() / 1_000_000;
+      String age =
+          recorded > 0 && recorded <= now
+              ? String.format(Locale.ROOT, "%.3f 秒前", (now - recorded) / 1000.0)
+              : "时间无效";
       summary.append(
           String.format(
               Locale.ROOT,
-              "%s · %d 次 · %.1f 秒前%s\n%s · mock=%s\n",
+              "%s · %d 次 · %s%s\n%s · mock=%s\n",
               name,
               counts.get(name),
               age,
@@ -279,7 +288,8 @@ public final class ProbeActivity extends Activity {
       return diagnosis.getBoolean("session_active") || diagnosis.getBoolean("session_stalled")
           ? "主程序更新已中断，请检查后台运行权限"
           : "定点当前没有正在运行的定位会话";
-    boolean systemConnected = Lease.alive(true, diagnosis.getLong("system_seen"), now, 4000);
+    boolean systemConnected =
+        diagnosis.getInt("system_routes") > 0 || diagnosis.getBoolean("system_periodic");
     if (mode == null) return "无法识别定位模式";
     boolean root = mode == LocationMode.ROOT;
     String state =
@@ -289,16 +299,17 @@ public final class ProbeActivity extends Activity {
                 + "/3 类接口 · 原有位置 "
                 + diagnosis.getLong("system_replacements")
                 + " 次"
-                + (diagnosis.getBoolean("system_periodic")
-                    ? " · 定时受理 " + diagnosis.getLong("periodic_count") + " 次"
-                    : "")
             : root
                 ? AccessChecks.moduleText(
                     ModuleState.from(
                         true, diagnosis.getLong("hook_seen"), diagnosis.getLong("hook_used"), now))
                 : "定点正在输出无 Root 模拟位置";
-    if (root) return state + "\n纯 Root 模式会排除定点自身，请用其他应用核对定位。";
-    if (!root && !diagnosis.getString("provider_warning", "").isBlank())
+    if (root)
+      return diagnosis.getString("root_progress", "等待模块报告")
+          + "\n"
+          + state
+          + "\n纯 Root 模式会排除定点自身，请用其他应用核对定位。";
+    if (!diagnosis.getString("provider_warning", "").isBlank())
       state += "\n" + diagnosis.getString("provider_warning");
     if (diagnosis.getLong("longest_gap") > 3500) state += "\n更新曾中断，请检查定点的后台运行权限";
     Coordinate point = new Coordinate(diagnosis.getDouble("lat"), diagnosis.getDouble("lon"));
@@ -308,7 +319,7 @@ public final class ProbeActivity extends Activity {
         + display.label
         + " · "
         + display.format(point)
-        + "\n按原始坐标核对，误差 ≤ 1 米为一致";
+        + "\n按原始坐标核对，误差 ≤ 1 米为一致。超过 3.5 秒或早于本次选点的读数已过期。";
   }
 
   private void openController() {

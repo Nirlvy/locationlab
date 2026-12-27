@@ -22,6 +22,21 @@ public class RootAvailabilityTest {
   }
 
   @Test
+  public void aLiveAppCanContinueButCannotClaimExpiredSystemCapabilities() {
+    modules.system(100, "2", 3, true);
+    modules.application(3500, "2", true);
+    assertTrue(modules.periodic(4100));
+    assertEquals(RootAvailability.State.APP, modules.state(4101));
+    assertTrue(modules.allows(LocationMode.ROOT, 4101));
+    assertFalse(modules.periodic(4101));
+    assertEquals(0, modules.routes(4101));
+    modules.system(4200, "2", 1, false);
+    assertEquals(RootAvailability.State.SYSTEM, modules.state(4200));
+    assertFalse(modules.periodic(4200));
+    assertFalse(modules.allows(LocationMode.ROOT, 8201));
+  }
+
+  @Test
   public void rootExpiresWhileMockRemainsAvailable() {
     modules.system(100, "1", 3, true);
     assertEquals(RootAvailability.State.VERSION_MISMATCH, modules.state(100));

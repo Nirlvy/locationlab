@@ -22,6 +22,8 @@ final class MockProviders {
 
   private final Driver driver;
   private final Set<String> owned;
+  private Set<String> requested = Set.of();
+  private final Set<String> retryable = new LinkedHashSet<>();
   private final Map<String, String> failures = new LinkedHashMap<>();
 
   MockProviders(Driver driver, Set<String> previous) {
@@ -37,25 +39,41 @@ final class MockProviders {
     return String.join(" · ", failures.values());
   }
 
+  Set<String> requested() {
+    return requested;
+  }
+
+  boolean canRetry() {
+    return !owned.isEmpty() && !retryable.isEmpty();
+  }
+
   void start(List<String> providers) {
     if (needsCleanup()) throw new IllegalStateException("上次模拟尚未清理");
     requireAuthorization();
+    requested = Set.copyOf(providers);
+    retryable.clear();
     failures.clear();
-    for (String name : providers) {
-      try {
-        register(name);
-      } catch (RuntimeException failure) {
-        drop(name, failure);
-      }
-    }
+    for (String name : providers) tryRegister(name);
     requireOutput();
   }
 
+  private void tryRegister(String name) {
+    try {
+      register(name);
+    } catch (RuntimeException failure) {
+      drop(name, failure);
+    }
+  }
+
   private void register(String name) {
+    requireAuthorization();
     driver.add(name);
     if (owned.add(name)) driver.persist(Set.copyOf(owned));
+    requireAuthorization();
     driver.publish(name);
     driver.enable(name);
+    failures.remove(name);
+    retryable.remove(name);
   }
 
   // A few devices keep accepting locations on a disabled test provider without delivering them.
@@ -73,8 +91,19 @@ final class MockProviders {
   }
 
   void push(boolean checkEnabled) {
+    push(checkEnabled, false);
+  }
+
+  void push(boolean checkEnabled, boolean retryMissing) {
     requireAuthorization();
-    for (String name : new ArrayList<>(owned)) {
+    if (requested.isEmpty()) throw new IllegalStateException("没有运行中的模拟会话");
+    var current = new ArrayList<>(owned);
+    // Retry only a previous transient failure on a user action. register() sends its own
+    // first fix, so the new provider must not receive this frame a second time.
+    if (retryMissing && canRetry()) {
+      for (String name : new ArrayList<>(retryable)) tryRegister(name);
+    }
+    for (String name : current) {
       try {
         try {
           driver.publish(name);
@@ -101,22 +130,32 @@ final class MockProviders {
 
   private void drop(String name, RuntimeException failure) {
     requireAuthorization();
-    failures.put(name, name + " 不可用（" + failure.getClass().getSimpleName() + "）");
-    if (owned.contains(name) && !remove(name))
+    retryable.remove(name);
+    String reason =
+        failure instanceof UnsupportedOperationException
+            ? " 不支持"
+            : failure instanceof IllegalStateException ? " 暂时不可用" : " 不可用";
+    failures.put(name, name + reason + "（" + failure.getClass().getSimpleName() + "）");
+    if (owned.contains(name) && !remove(name)) {
+      requested = Set.of();
+      retryable.clear();
       throw new IllegalStateException(name + " 无法清理，请停止后重试", failure);
+    }
+    // Permission errors, invalid arguments and unsupported operations need external changes.
+    if (failure instanceof IllegalStateException) retryable.add(name);
   }
 
   private boolean remove(String name) {
     try {
       driver.remove(name);
-      // Authorization can be revoked during the call. A silent no-op must stay recoverable.
-      if (!driver.allowed()) return false;
     } catch (IllegalArgumentException absent) {
       // Already removed by the OS.
     } catch (RuntimeException notRemoved) {
       failures.put(name, name + " 清理失败（" + notRemoved.getClass().getSimpleName() + "）");
       return false;
     }
+    // A revocation during the call can look like a no-op or a missing provider.
+    if (!driver.allowed()) return false;
     owned.remove(name);
     try {
       driver.persist(Set.copyOf(owned));
@@ -130,6 +169,8 @@ final class MockProviders {
   }
 
   void cleanup() {
+    requested = Set.of();
+    retryable.clear();
     for (String name : new ArrayList<>(owned)) {
       // Without the app-op, some ROMs silently ignore provider removal.
       if (!driver.allowed()) return;

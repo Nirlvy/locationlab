@@ -28,6 +28,18 @@ public final class RootUpdates {
     sources.put(name, source);
   }
 
+  public boolean subscribed() {
+    return subscribed;
+  }
+
+  /** A confirmed point change keeps subscriptions and their errors, not old sample counts. */
+  public void pointChanged(long now) {
+    if (!subscribed) return;
+    since = now;
+    // Retain the timestamp only to reject a duplicate received in the same millisecond.
+    for (Source source : sources.values()) source.count = 0;
+  }
+
   public void stop() {
     subscribed = false;
   }
@@ -39,7 +51,7 @@ public final class RootUpdates {
         || !s.failure.isEmpty()
         || recorded < since
         || recorded <= s.last
-        || !Lease.alive(true, recorded, now, 3500)) return;
+        || !Lease.alive(true, recorded, now, DeliveryCheck.MAX_AGE_MILLIS)) return;
     s.last = recorded;
     s.count++;
   }
@@ -49,12 +61,12 @@ public final class RootUpdates {
     long last = 0;
     boolean available = false;
     for (Source s : sources.values()) {
-      last = Math.max(last, s.last);
+      if (s.count > 0) last = Math.max(last, s.last);
       available |= s.failure.isEmpty();
     }
     if (!available) return "主动请求失败，查看通道详情";
     if (last == 0) return "正在请求定位 · 等待新数据";
-    if (Lease.alive(true, last, now, 3500)) return "已收到系统新数据";
+    if (Lease.alive(true, last, now, DeliveryCheck.MAX_AGE_MILLIS)) return "已收到系统新数据";
     return "系统已 " + ((now - last) / 1000) + " 秒没有新数据";
   }
 

@@ -52,6 +52,10 @@ public final class SessionProvider extends ContentProvider {
     var clients = SessionStore.clients;
     boolean live = SessionStore.active(getContext());
     LocationMode mode = LocationMode.from(p.getString("mode", ""));
+    var audience = SessionStore.audience;
+    // In a restricted test only Android may obtain the point for normal location delivery.
+    // This also closes direct session reads by app modules, including the chosen test client.
+    if (!diagnostic && !system && audience.restricted()) return new Bundle();
     long now = SystemClock.elapsedRealtime();
     boolean report =
         !diagnostic && extras != null && !extras.getString("module_version", "").isBlank();
@@ -83,6 +87,9 @@ public final class SessionProvider extends ContentProvider {
               .putString("system_error", extras.getString("system_error", ""))
               .putLong("system_replacements", p.getLong("system_replacements", 0) + count)
               .putLong("periodic_count", p.getLong("periodic_count", 0) + accepted);
+      // Older reports can still contribute to this session, never to a different target.
+      if (accepted > 0 && extras.getLong("periodic_applied", -1) == p.getLong("applied", 0))
+        edit.putLong("periodic_point_count", p.getLong("periodic_point_count", 0) + accepted);
       if (count > 0 || accepted > 0) edit.putLong("system_used", SystemClock.elapsedRealtime());
       edit.apply();
     } else if (collect && caller != owner) {
@@ -145,8 +152,10 @@ public final class SessionProvider extends ContentProvider {
     result.putString("scope", "all");
     result.putInt("owner_uid", owner);
     if (system && active) {
+      audience.writeTo(result);
       result.putBoolean("periodic", true);
       result.putLong("started", p.getLong("started", 0));
+      result.putLong("applied", p.getLong("applied", 0));
     }
     // Resolve by Binder-validated caller identity, not a caller-provided package name.
     result.putBoolean(
@@ -172,9 +181,14 @@ public final class SessionProvider extends ContentProvider {
       result.putString("hook_version", p.getString("hook_version", "未连接"));
       result.putLong("system_seen", p.getLong("system_seen", 0));
       result.putLong("system_used", p.getLong("system_used", 0));
-      result.putInt("system_routes", p.getInt("system_routes", 0));
-      result.putBoolean("system_periodic", p.getBoolean("system_periodic", false));
+      if (live && mode == LocationMode.ROOT) {
+        var connection = SessionStore.currentConnection();
+        result.putString("root_progress", SessionStore.rootProgress(p, connection));
+        result.putInt("system_routes", connection.routes());
+        result.putBoolean("system_periodic", connection.periodic());
+      }
       result.putLong("periodic_count", p.getLong("periodic_count", 0));
+      result.putLong("periodic_point_count", p.getLong("periodic_point_count", 0));
       result.putLong("system_replacements", p.getLong("system_replacements", 0));
       result.putLong("longest_gap", SessionStore.longestGap());
       result.putString("provider_warning", p.getString("provider_warning", ""));

@@ -8,7 +8,7 @@
 
 下载 `LocationLab-版本号.apk`。初次打开使用无 Root 模式，Debug 默认关闭。
 
-**从 0.3.6 升级**可以直接覆盖安装，收藏和首页选点保留。0.3.7 只提供「无 Root」和「仅 Root 模块」。此前使用「Root 兼容」的用户升级后默认选中无 Root，点开始定位才会运行。旧的限时模拟、示例点和后台验证已移除。
+**从官方 0.3.6 或 0.3.7 升级到 0.3.8** 时，请先停止定位。支持 ARM64 的设备可以直接覆盖安装，保留收藏、首页选点和设置。使用系统模块的设备升级后请重启。新版保留「无 Root」和「仅 Root 模块」。此前选择「Root 兼容」的用户升级后默认使用无 Root，点击开始定位才会运行。
 
 ### 从 0.3.5 或更早版本迁移
 
@@ -84,9 +84,17 @@
 
 在支持的 Android 12 及以上系统上，首页显示「支持定时更新」。启动后，模块每秒为已有的 GPS、网络和系统融合定位请求提供一次测试位置。系统继续核对应用的定位授权、精度、请求间隔、最小移动距离和有效期。模块排除系统定位服务、跨用户请求、紧急定位和绕过常规限制的请求。测试位置只用于接收方，不写入系统定位源的缓存。定点无需持续申请真实 GPS 数据。[Android 定位请求](https://developer.android.com/reference/android/location/LocationRequest) · [模拟标记](https://developer.android.com/reference/android/location/Location#setMock(boolean))
 
-开启 Debug 后显示的「已受理」表示系统准备投递的回调次数。纯 Root 会排除定点自身，内置诊断与定点共用应用身份。请到目标应用检查实际收到的位置。
+开启 Debug 后，首页分别显示当前点和整次会话的系统受理次数。确认换点后，当前点从等待报告开始。较晚到达的旧点报告只计入所属会话。系统受理表示准备投递，实际结果请在接收端确认。纯 Root 会排除定点自身，内置诊断与定点共用应用身份。
 
-设备缺少定时更新接口或只有应用模块接入时，定点会在模块连接后主动请求系统定位。此时模块只能处理来源已有的数据，室内或信号差时可能长时间没有更新。主程序按来源统计新数据，重复时间戳和超过 3.5 秒的旧数据不计数。停止或模块断开后取消请求。[Android 定位更新接口](https://developer.android.com/reference/android/location/LocationManager#requestLocationUpdates(java.lang.String,long,float,android.location.LocationListener,android.os.Looper))
+设备缺少定时更新接口或只有应用模块接入时，定点会主动请求系统定位。室内或信号差时可能长时间没有新数据。定时更新中断但仍有可用路径时，首页会说明当前依赖的来源。换点后重新统计有效读数，重复时间戳、早于本次选点或超过 3.5 秒的旧数据不计入。停止或模块断开后取消请求。[Android 定位更新接口](https://developer.android.com/reference/android/location/LocationManager#requestLocationUpdates(java.lang.String,long,float,android.location.LocationListener,android.os.Looper))
+
+### 限定 Root 测试范围
+
+在「设置 → Root 测试范围」中，可将一次 Root 测试限定到一个自有调试应用。运行期间范围锁定，停止后可以更改。这个选择不改变无 Root 的系统模拟范围。
+
+1. 接收端使用独立 UID，在调试版本的已导出主页声明参与测试，并授予精确位置权限。[接收端清单示例](scripts/tests/hms/README.md)。声明只用于发现自愿参与的调试应用，使用普通 Android 定位接口时无需接入 HMS。
+2. 在定点中核对包名并确认。定点只查询声明参与的应用。只有系统模块在线时才可开始限定测试，接收端仍受系统定位权限和原有请求条件约束。
+3. 运行中定点会复查参与资格。系统模块断开或发现应用被卸载、身份变化、权限失效时会停止。失效选择会保留，需主动重新选择或恢复原有范围。
 
 ### 设置系统模拟
 
@@ -96,7 +104,9 @@
 
 在 HarmonyOS 2.0 真机上复现时，这条通知来自华为定位服务。通知出现期间，GPS、网络和融合定位仍能读到测试位置。停止模拟后，提示随之消失。定点保留系统提示和模拟标记。
 
-开始模拟后，点首页 **核对模拟位置**，查看已启用通道最近一次读到的位置是否与本次应用的目标一致。点「刷新」重新读取。此功能按需执行，不保存回读历史。若显示过期或未读到，请先核对系统定位、精确位置和模拟位置授权。也请回到目标地图点「我的位置」，确认地图最终采用的结果。
+开始模拟后，点首页 **核对模拟位置**。页面分别列出已接入的通道数和一致的读数。例如「2 / 3 个通道已接入，2 个读数一致」表示仍有一路未接入。设备未提供的融合定位会单列。点「刷新」只查读数，点「重试」只补试暂时失败的通道，测试点保持不变。确认「更新定位」也会尝试恢复。授权被撤销或上次清理失败时，请先按提示恢复授权，再点「停止」清理。
+
+**停止与切换模式**。停止后，系统测试通道和 Google 融合定位分别清理。等待 Google 服务确认时显示「清理中」，失败时可在恢复服务和模拟授权后点「停止」重试。清理完成前不能开启新会话，清理成功后也不会自动开始。没有 Google 服务且无历史待清理记录的设备可以照常使用系统模拟。
 
 ### 开发者选项没有模拟位置入口
 
@@ -145,13 +155,13 @@
 
 - 定点分别尝试 GPS、网络和系统融合测试提供者，同一轮使用相同时间戳，每 5 秒检查自身通道是否被停用。Google Play 服务可用时自动尝试 Google 融合定位。单个来源被拒绝时，检查页会提示，其他可用来源可继续输出。系统保留模拟标记。[Android 测试提供者](https://developer.android.com/reference/android/location/LocationManager#addTestProvider(java.lang.String,%20android.location.provider.ProviderProperties,%20java.util.Set%3Cjava.lang.String%3E)) · [Google 融合定位](https://developers.google.com/android/reference/com/google/android/gms/location/FusedLocationProviderClient)
 - 开启 **设置 → Debug**，打开「内置诊断与运行日志」，允许精确位置，点“读取定位”。它分别统计 GPS、网络、系统融合、被动定位和 Google FLP。被动定位只接收其他来源产生的更新。普通“读取定位”离开界面后会取消订阅。
-- 内置诊断的普通读取用原始坐标比较。样本需来自本次应用目标之后，且数据年龄不超过 5 秒。距离不超过 1 米时显示“坐标一致”。这里衡量的是接口返回值与测试点的差距，手机实际定位精度另看日志。
+- 首页和内置诊断都用原始坐标核对，距离不超过 1 米、时间不早于当前点生效且年龄不超过 3.5 秒才算新鲜且吻合。内置诊断单独标明坐标吻合度、时效和模拟标记。首页计入一致的读数还必须带 Android 模拟标记。
 - 主程序在后台停更时，先检查手机对定点的后台耗电限制。曾在一加上观察到前台服务仍然存在、坐标时间戳却停止变化。新版记录本次最长更新间隔，超过 3.5 秒会提示。若清理提示仍存在，先恢复模拟位置授权，再点“停止”。
 - 第三方应用可能使用自己的网络定位、缓存或拒绝模拟位置。内置诊断只能证明定点收到的回调。核对第三方应用时应观察其主动取位结果。
 
 ## Root 模式需要逐个勾选应用吗
 
-使用「仅 Root 模块」时，在兼容的 LSPosed / Vector 环境中勾选**系统框架**并重启手机。打开定点，点“查看作用范围”。系统模块已连接、相应接口已接入时，同一 Android 用户下使用这些系统接口的普通应用通常无需逐个勾选。
+默认未限定测试应用。系统模块已连接且对应接口可用时，同一 Android 用户下使用这些系统接口的普通应用通常无需逐个勾选。若只想让一个自有应用参与测试，请使用下面的范围设置。
 
 需要应用进程内的适配时，例如项目已有的高德 SDK 回调适配，还要把对应应用加入模块作用域，再彻底重开该应用。定点不自动修改框架作用域。只有 Root 权限、模块未连接或接口未接入时，无法据此确认定位生效。详情见 [LSPosed 模块作用域](https://github.com/LSPosed/LSPosed/wiki/Module-Scope)。
 
@@ -162,19 +172,24 @@
 - 收藏、最近选择、上次选点和偏好保存在本机。加载 OpenFreeMap 底图会请求浏览区域。提交搜索时，关键词和指定的城市会发给本次参与搜索的服务。请求不会自动附加手机当前位置。
 - 高德、百度、腾讯的密钥分别使用 Android Keystore 管理的密钥加密保存在本机。查询时仅发给对应服务商。请用受限密钥，避免在源码、日志或截图中附上密钥。
 - 粘贴导入只在点击时读取剪贴板文字。解析高德短链仅向高德提交短链中的标识。
-- 启用模块期间，同一用户的普通应用可通过会话接口读取所选测试点。详细诊断仅在开启 Debug 时允许定点自身读取。应用模块连接列表只在本次会话的内存中保留。停止会话会清空列表，接口不再返回上次测试坐标。进程重启不会自动恢复输出。
+- Root 未限定范围时，同一用户的普通应用可通过会话接口读取所选测试点。限定后关闭普通应用直接读取会话的入口，所选应用通过系统定位接口参与。测试范围在本机保存包名、用户身份号和首次安装时间。详细诊断只允许开启 Debug 的定点自身读取。停止后清空连接列表，接口不再返回测试坐标，进程重启不会自动恢复输出。
 - 在设置中关闭 Debug 会立即隐藏诊断入口并清除本地诊断汇总。普通定位不会因此停止。手动导出只写入选定文件，内容为版本、模式和汇总数据。已导出的文件由用户自行保管。
 
 ## 开发验收台账
 
-### 未发布 · 2026-12-26
+### 0.3.8（27） · 2026-12-27
 
-以下改动基于 [0.3.7 的发布提交](https://github.com/Nirlvy/locationlab/commit/924a38b289747910e0fcee150783c2b9092d1fcf)，尚未包含在 0.3.7 发布页的 APK 中。包名、签名配置和最低 Android 版本保持不变。
+本版汇总 [0.3.7 发布提交](https://github.com/Nirlvy/locationlab/commit/924a38b289747910e0fcee150783c2b9092d1fcf) 以来的修改。[0.3.8 更新说明](docs/releases/0.3.8.md)。包名、定点专用签名和最低 Android 版本保持不变。
 
-**架构变更**。移除 `armeabi-v7a`，Debug 和 Release 只打包 `arm64-v8a`。签名前检查 ARM64 地图库、ELF 架构和 16 KB 对齐。用同一套应用代码对比，未签名 Release 从 32.27 MB 减至 22.66 MB，原 ARM64 地图库内容不变。
+**安装架构**。从 0.3.8 起，正式版只包含 `arm64-v8a`。签名前检查 ARM64 地图库、ELF 架构和 16 KB 对齐。32 位系统请继续使用 0.3.7 发布页中的双架构 APK。
 
 | 优先级 | 复现条件和原表现 | 修复后的验收结果 |
 | --- | --- | --- |
+| 高 | 融合定位初次注册失败，此后 12 次健康检查都未恢复，核对只显示两条正常通道 | 对暂时性失败开放一次补试。旧弹窗、撤权和清理失败不能重新接入。已测部分可用、重试恢复和设备不支持 |
+| 高 | Google 融合定位尚未确认关闭时可以进入 Root | 启用、写入和关闭顺序执行。关闭失败跨进程保留标记，待清理时两种模式都不能新开 |
+| 高 | Root 作用范围无法限定到一个自有调试应用 | 增加主动参与和身份检查。已测受限读取、异用户、撤权、安装变化和系统模块失联，不自动扩大范围 |
+| 中 | 切换选点后仍显示旧受理次数，系统模块掉线时仍可能只显示应用模块在线 | 当前点、会话累计分别显示。锁内读取实时连接能力，提醒定时中断。已测迟报、同毫秒更新和关闭 Debug |
+| 中 | 同一条 4 秒前的读数在首页已过期、诊断仍显示吻合 | 两处时效统一为 3.5 秒。诊断分开显示坐标、时效和模拟标记 |
 | 高 | 停止时恰好撤销模拟位置授权，系统静默忽略移除操作。模拟驱动中仍有 3 个通道，清理记录只剩 2 个 | 移除后复查授权。恢复授权并重建会话后可清理全部通道，未授权时不能启动 |
 | 高 | 粘贴带排版负号或不换行空格的经纬度会进入联网搜索分支。缺值或重复的 `geo:` 参数可能误选占位点或第一个点 | 识别这些负号和空格。分号分隔的数字、缺值或重复的 `q` 在本机报错。名称里的 `%26` 和 `%2B` 分别显示为 `&` 和 `+` |
 | 中 | Android 9、10 先返回 31 秒前的旧位置，随后才有新读数，原订阅已提前结束 | 旧版连续订阅在原有 20 秒内继续等待，接受有效读数后释放。取消或超时后不再回调，明确标记为模拟的读数不能存为当前位置 |
@@ -182,9 +197,11 @@
 | 中 | 640 × 320 dp 横屏预留 24 dp 顶部空间后，结果区高度为零 | 可用高度不足时，筛选栏随结果滚动，收藏按钮可以完整显示 |
 | 低 | 包名迁移后，搜索和分享请求仍报告旧包名 | 请求头随当前构建的包名和版本更新 |
 
-**本地验证**通过 88 项常规单元测试、43 项 Robolectric 用例、27 项模拟授权与事件脚本检查、4 项发布元数据测试和 5 项 APK 架构测试。Robolectric 覆盖 Android 9、10、15，含一次联网样例，验证环球港、嘉兴乌镇和高德公开短链。Debug 和未签名 Release 构建通过，APK 文件与原生库对齐检查通过，旧双架构包被新校验拦截。主程序 Lint 有 4 条已有警告，涉及旧系统常量、Gradle 版本和界面文字，三个模块均无错误。
+**本地验证**。96 项常规单元测试、94 项 Robolectric 测试、27 项模拟授权与事件脚本检查、13 项 Python 测试通过。Robolectric 覆盖 Android 9、10、15，包括公开地标和分享短链样例。Debug 和未签名 Release 构建通过，验证包名、版本、不可调试、ARM64 和 16 KB 对齐。三个 Android 模块 Lint 无错误，主程序保留 4 条关于旧 API 常量、Gradle 更新和 ChromeOS 架构的警告。
 
-**真机验证待完成**。在测试机上打开系统定位并允许精确位置，先不在开发者选项里选择定点。点击开始应引导到设置，授权返回后应等用户手动启动。撤权再停止，恢复授权后确认可以清理。停止后在收藏夹获取当前位置，旋转屏幕再取消保存，核对地图选点和最近选择保持不变。本轮未测试需密钥的在线服务和第三方应用。
+**兼容性评审**。与 AGY Gemini Neon High 复核文字方案后，采纳按用户操作补试、限定范围失效即停、等待异步清理期间冻结开始和切换。未提高周期频率，已有样本字段和换点即时更新逻辑继续使用。首页测试在替代原生地图渲染的环境下覆盖 320 dp 宽、横屏和 1.3 倍字体。[HMS 对照页](scripts/tests/hms/)用官方 Location Kit 6.16.0.302 编译通过，另有 10 项本地临时服务替身测试通过。HMS 对照源码不进入正式 APK。
+
+**真机验证待完成**。在同一台测试机上，分别验证授权、撤权和停止清理，覆盖安装后确认收藏与设置保留。用两个自有调试应用验证限定范围，记录换点后首条新读数、5 秒和 15 秒命中数、熄屏与唤醒后的停更间隔。核对停止后是否还有新产生的测试读数，缓存另记。厂商 SDK 和目标界面各自记录。本轮没有实测手机、长时待机或第三方应用。
 
 ## 从源码构建
 
@@ -194,11 +211,14 @@ Windows 下使用 PowerShell 7、JDK 17、Android SDK Platform 37 和 Build Tool
 # 无需本地签名材料即可检查单元测试、未签名 Release 和 Lint
 ./build.ps1 -Tasks @('-PunsignedRelease=true', ':core:test', ':app:testDebugUnitTest', ':app:assembleRelease', ':app:lintRelease', ':probe:lintRelease', ':access:lintRelease')
 ./scripts/tests/mock-location.test.ps1
-python -B -m unittest scripts.tests.test_release_metadata scripts.tests.test_verify_apk
+python -B -m unittest scripts.tests.test_release_metadata scripts.tests.test_verify_apk scripts.tests.test_compare_location
 python -B scripts/verify_apk.py app/build/outputs/apk/release/app-release-unsigned.apk
 
 # 可选的搜索、收藏和定位授权测试，首次运行需下载 Robolectric 依赖
-$uiTests = @('-PunsignedRelease=true', '-I', 'scripts/tests/search-ui.gradle', ':app:testDebugUnitTest', '--tests', '*SearchScreenTest', '--tests', '*LocationAccessTest')
+$uiTests = @('-PunsignedRelease=true', '-I', 'scripts/tests/search-ui.gradle', ':app:testDebugUnitTest')
+foreach ($name in 'SearchScreenTest','LocationAccessTest','GoogleCleanupTest','ProviderRecoveryTest','RootTestScopeTest','SessionHomeTest','SessionStatusTest') {
+    $uiTests += @('--tests', "*$name")
+}
 ./build.ps1 -Tasks $uiTests
 
 # 可选的公开地标联网样例，默认跳过，不需要地图密钥
@@ -215,6 +235,16 @@ $uiTests = @('-PunsignedRelease=true', '-I', 'scripts/tests/search-ui.gradle', '
 ```
 
 正式 APK 位于 `app/build/outputs/apk/release/`。自行生成的证书与官方证书不同，无法覆盖官方安装。正式包关闭系统调试，设置中的 Debug 只控制应用内诊断。
+
+### 厂商 SDK 对照
+
+[华为 HMS 对照页](scripts/tests/hms/README.md)仅在自有调试工程里读取缓存和连续回调。使用其他已获授权的官方 SDK 时，先核对 SDK 版本和返回坐标系，再按缓存、单次请求、连续回调、页面结果分开记录。选择相同的公开测试点，轮换两种模式的顺序。设备只用代号，未测项留空。
+
+```powershell
+# 查看 CSV 模板，然后汇总本地记录。脚本不连接设备
+python -X utf8 -B scripts/tests/compare_location.py --help
+python -X utf8 -B scripts/tests/compare_location.py ./outputs/comparison.csv
+```
 
 ## 用 GitHub Actions 发布
 

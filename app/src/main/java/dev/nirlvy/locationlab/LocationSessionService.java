@@ -11,17 +11,19 @@ import dev.nirlvy.locationlab.access.AccessChecks;
 import dev.nirlvy.locationlab.access.LocationSources;
 import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.LocationMode;
+import dev.nirlvy.locationlab.core.RootAvailability;
 import dev.nirlvy.locationlab.core.RootUpdates;
 import java.util.*;
 
 public final class LocationSessionService extends Service {
-  public static final String APPLY = "apply", STOP = "stop";
+  public static final String APPLY = "apply", STOP = "stop", RETRY = "retry";
   private final Handler handler = new Handler(Looper.getMainLooper());
   private LocationManager manager;
   private MockProviders providers;
   private Coordinate point;
   private LocationMode mode;
-  private boolean running;
+  private boolean running, retryMissing;
+  private long nextRetry;
   private GoogleMockController google;
   private ScreenOffGuard screen;
   private RootLocationRequests rootRequests;
@@ -54,6 +56,17 @@ public final class LocationSessionService extends Service {
     elapsedNanos = SystemClock.elapsedRealtimeNanos();
   }
 
+  private void checkRestrictedScope(
+      RootTestScope scope, RootAvailability.Snapshot connection, long now, boolean force) {
+    if (!scope.restricted()) return;
+    if (connection.state() != RootAvailability.State.SYSTEM)
+      throw new IllegalStateException("限定测试范围需要系统模块，请检查连接后重试");
+    if (force || now >= nextProviderCheck) {
+      scope.requireAvailable(this);
+      nextProviderCheck = now + 5000;
+    }
+  }
+
   private final Runnable tick =
       new Runnable() {
         public void run() {
@@ -65,19 +78,23 @@ public final class LocationSessionService extends Service {
                 LocationSessionService.this, Manifest.permission.ACCESS_FINE_LOCATION))
               throw new IllegalStateException("精确位置授权已撤销，请重新授权");
             if (!manager.isLocationEnabled()) throw new IllegalStateException("系统定位已关闭，模拟已停止");
-            if (!SessionStore.modules.allows(mode, now))
-              throw new IllegalStateException("Root 模块连接已断开，请检查作用域后重试");
+            var connection = SessionStore.currentConnection();
+            if (!connection.allows(mode)) throw new IllegalStateException("Root 模块连接已断开，请检查作用域后重试");
             updateScreen(now);
             if (mode.usesMock) {
               boolean checkProviders = now >= nextProviderCheck;
               if (checkProviders) nextProviderCheck = now + 5000;
               beginFrame();
-              providers.push(checkProviders);
+              boolean retry = retryMissing && providers.canRetry() && now >= nextRetry;
+              retryMissing = false;
+              if (retry) nextRetry = now + 1000;
+              providers.push(checkProviders, retry);
               reportProviders();
               google.push(point);
             } else {
+              checkRestrictedScope(SessionStore.audience, connection, now, false);
               // A periodic system module works without turning on a separate GPS request.
-              rootRequests.update(!SessionStore.periodic(now), now);
+              rootRequests.update(!SessionStore.observePeriodic(connection), now);
             }
             SessionStore.pulse();
             // Include binder work in the interval, and never emit a catch-up burst.
@@ -93,7 +110,6 @@ public final class LocationSessionService extends Service {
     super.onCreate();
     manager = getSystemService(LocationManager.class);
     google = GoogleMockController.get(this);
-    google.stop();
     providers =
         new MockProviders(
             new PlatformDriver(), SessionStore.prefs(this).getStringSet("owned", Set.of()));
@@ -107,13 +123,30 @@ public final class LocationSessionService extends Service {
       finish("");
       return START_NOT_STICKY;
     }
+    if (RETRY.equals(intent.getAction())) {
+      // A dialog from an older session must never start a session or change its point.
+      if (!running) stopSelf(id);
+      else if (mode.usesMock
+          && SessionStore.active(this)
+          && providers.canRetry()
+          && intent.getLongExtra("retry_session", -1)
+              == SessionStore.prefs(this).getLong("started", 0))
+        retryMissing = true; // Merge clicks into the next regular frame, with normal authorization.
+      return START_NOT_STICKY;
+    }
     try {
+      if (!APPLY.equals(intent.getAction())) throw new IllegalArgumentException("未知定位操作");
+      if (!running && google.needsCleanup()) {
+        finish("");
+        return START_NOT_STICKY;
+      }
       Coordinate candidate =
           new Coordinate(
               intent.getDoubleExtra("lat", Double.NaN), intent.getDoubleExtra("lon", Double.NaN));
       LocationMode requestedMode = LocationMode.from(intent.getStringExtra("mode"));
       if (requestedMode == null) throw new IllegalArgumentException("未知模式");
-      if (!SessionStore.modules.allows(requestedMode, SystemClock.elapsedRealtime()))
+      var connection = SessionStore.currentConnection();
+      if (!connection.allows(requestedMode))
         throw new IllegalStateException("未连接可用的 Root 模块，请检查作用域或选择无 Root 模式");
       if (running && mode != requestedMode) throw new IllegalStateException("停止后才能切换模式");
       if (!manager.isLocationEnabled()) throw new IllegalStateException("请先打开系统定位");
@@ -121,6 +154,12 @@ public final class LocationSessionService extends Service {
         throw new SecurityException("请在权限检查中允许精确位置");
       if (!running && providers.needsCleanup())
         throw new IllegalStateException("上次模拟尚未清理，请恢复模拟位置授权后点停止");
+      if (requestedMode.usesModule)
+        checkRestrictedScope(
+            running ? SessionStore.audience : RootTestScope.selected(this),
+            connection,
+            SystemClock.elapsedRealtime(),
+            true);
       NotificationManager nm = getSystemService(NotificationManager.class);
       nm.createNotificationChannel(
           new NotificationChannel("simulation", "定位模拟", NotificationManager.IMPORTANCE_LOW));
@@ -149,7 +188,9 @@ public final class LocationSessionService extends Service {
         startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
       else startForeground(1, n);
       point = candidate;
+      retryMissing = running && requestedMode.usesMock && providers.canRetry();
       if (!running) {
+        nextRetry = 0;
         if (requestedMode.usesMock) {
           beginFrame();
           providers.start(LocationSources.system(manager));
@@ -176,8 +217,15 @@ public final class LocationSessionService extends Service {
   private void reportProviders() {
     var prefs = SessionStore.prefs(this);
     String warning = providers.warnings();
-    if (!prefs.getString("provider_warning", "").equals(warning))
-      prefs.edit().putString("provider_warning", warning).apply();
+    if (!warning.equals(prefs.getString("provider_warning", ""))
+        || providers.canRetry() != prefs.getBoolean("provider_retryable", false)
+        || !providers.requested().equals(prefs.getStringSet("provider_requested", Set.of())))
+      prefs
+          .edit()
+          .putString("provider_warning", warning)
+          .putBoolean("provider_retryable", providers.canRetry())
+          .putStringSet("provider_requested", providers.requested())
+          .apply();
   }
 
   private final class PlatformDriver implements MockProviders.Driver {
@@ -247,6 +295,7 @@ public final class LocationSessionService extends Service {
 
   private void stopUpdates() {
     running = false;
+    retryMissing = false;
     handler.removeCallbacks(tick);
     if (screen != null) {
       screen.release();
@@ -287,7 +336,7 @@ public final class LocationSessionService extends Service {
 
   @Override
   public void onDestroy() {
-    stopUpdates();
+    if (running) stopUpdates();
     SessionStore.stop(this, SessionStore.prefs(this).getString("error", ""));
     providers.cleanup();
     super.onDestroy();

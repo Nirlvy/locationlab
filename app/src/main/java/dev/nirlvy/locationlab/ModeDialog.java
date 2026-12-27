@@ -2,7 +2,6 @@ package dev.nirlvy.locationlab;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.os.SystemClock;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.ScrollView;
@@ -17,6 +16,7 @@ import java.util.function.Consumer;
 final class ModeDialog {
   private final EnumMap<LocationMode, RadioButton> rows = new EnumMap<>(LocationMode.class);
   private final LocationMode current;
+  private final RootTestScope scope;
   private final TextView reason;
   private final AlertDialog dialog;
   private RootAvailability.State displayed;
@@ -24,6 +24,7 @@ final class ModeDialog {
 
   ModeDialog(Activity activity, UiKit ui, LocationMode current, Consumer<LocationMode> select) {
     this.current = current;
+    scope = RootTestScope.selected(activity);
     LinearLayout column = new LinearLayout(activity);
     column.setOrientation(LinearLayout.VERTICAL);
     column.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0);
@@ -43,7 +44,8 @@ final class ModeDialog {
       row.setOnClickListener(
           v -> {
             if (!SessionStore.running()
-                && SessionStore.modules.allows(mode, SystemClock.elapsedRealtime())) {
+                && !SessionStore.needsCleanup(activity)
+                && allows(mode, SessionStore.currentConnection().state())) {
               select.accept(mode);
               dialog.dismiss();
             } else {
@@ -64,28 +66,43 @@ final class ModeDialog {
     refresh();
   }
 
+  private boolean allows(LocationMode mode, RootAvailability.State state) {
+    return !mode.usesModule
+        || (scope.restricted() ? state == RootAvailability.State.SYSTEM : state.ready());
+  }
+
   void refresh() {
     if (!dialog.isShowing()) return;
-    var state = SessionStore.modules.state(SystemClock.elapsedRealtime());
-    if (state == displayed && locked == SessionStore.running()) return;
-    locked = SessionStore.running();
+    var state = SessionStore.currentConnection().state();
+    boolean busy = SessionStore.running() || SessionStore.needsCleanup(dialog.getContext());
+    if (state == displayed && locked == busy) return;
+    locked = busy;
     displayed = state;
     for (var entry : rows.entrySet()) {
       RadioButton row = entry.getValue();
-      boolean available = !entry.getKey().usesModule || state.ready();
+      boolean available = allows(entry.getKey(), state);
       row.setEnabled(available && !locked);
       row.setChecked(available && current == entry.getKey());
       row.setAlpha(available && (!locked || current == entry.getKey()) ? 1f : .45f);
     }
-    reason.setText(
-        (locked ? "停止定位后可切换模式。\n" : "")
-            + switch (state) {
+    var context = dialog.getContext();
+    String message =
+        scope.restricted()
+            ? context.getString(
+                R.string.root_scope_summary,
+                scope.pkg(),
+                context.getString(
+                    state == RootAvailability.State.SYSTEM
+                        ? R.string.root_system_connected
+                        : R.string.root_system_required))
+            : switch (state) {
               case SYSTEM -> "系统框架已连接。使用系统定位的应用通常无需逐个勾选。应用内 SDK 适配仍需勾选目标应用并重开。";
               case APP -> "仅应用模块已连接。纯 Root 仅覆盖已接入的应用。";
               default ->
                   SessionStore.moduleIssue(state)
                       + "。\n如已安装 LSPosed / Vector，请启用定点、勾选系统框架并重启。普通设备请选择无 Root 模式。";
-            });
+            };
+    reason.setText(locked ? context.getString(R.string.mode_wait_for_cleanup, message) : message);
   }
 
   void dismiss() {
