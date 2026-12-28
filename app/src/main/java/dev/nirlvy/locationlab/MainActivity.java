@@ -334,9 +334,11 @@ public final class MainActivity extends Activity {
   private void stopSession() {
     awaitingCleanup = true;
     SessionStore.stop(this, "");
+    GoogleMockController.get(this).cancelWrites();
     try {
-      startService(
-          new Intent(this, LocationSessionService.class).setAction(LocationSessionService.STOP));
+      if (startService(
+              new Intent(this, LocationSessionService.class).setAction(LocationSessionService.STOP))
+          == null) throw new IllegalStateException();
     } catch (Exception e) {
       stopService(new Intent(this, LocationSessionService.class));
       SessionStore.prefs(this).edit().putString("error", "会话已停止；请重新打开应用检查模拟资源清理").apply();
@@ -645,10 +647,10 @@ public final class MainActivity extends Activity {
             });
     modeButton.setEnabled(!active && !stalled && !pending);
     modeButton.setAlpha(modeButton.isEnabled() ? 1f : .65f);
-    start.setText(
-        stalled
-            ? "等待恢复"
-            : active ? (dirty ? "更新定位" : mode == LocationMode.ROOT ? "会话已开启" : "定位已开启") : "开始定位");
+    if (pending) start.setText("等待清理");
+    else if (stalled) start.setText("等待恢复");
+    else if (!active) start.setText("开始定位");
+    else start.setText(dirty ? "更新定位" : mode == LocationMode.ROOT ? "会话已开启" : "定位已开启");
     start.setEnabled(!moduleMissing && !stalled && !pending && (!active || dirty));
     start.setAlpha(start.isEnabled() ? 1f : .6f);
     stop.setText(cleaning ? "清理中" : "停止");
@@ -805,13 +807,17 @@ public final class MainActivity extends Activity {
     }
     if (AccessChecks.resolveMissingForStart(this, mode.usesMock)) return;
     try {
-      startForegroundService(
+      Intent apply =
           new Intent(this, LocationSessionService.class)
               .setAction(LocationSessionService.APPLY)
               .putExtra("lat", candidate.latitude())
               .putExtra("lon", candidate.longitude())
               .putExtra("mode", mode.id)
-              .putExtra("source_isolation", config().getBoolean("source_isolation", true)));
+              .putExtra("source_isolation", config().getBoolean("source_isolation", true));
+      if (SessionStore.running())
+        apply.putExtra(
+            LocationSessionService.UPDATE_SESSION, SessionStore.prefs(this).getLong("started", 0));
+      startForegroundService(apply);
       handler.postDelayed(this::renderStatus, 300);
     } catch (Exception e) {
       toast("无法启动：" + e.getMessage());

@@ -17,6 +17,7 @@ import java.util.*;
 
 public final class LocationSessionService extends Service {
   public static final String APPLY = "apply", STOP = "stop", RETRY = "retry";
+  static final String UPDATE_SESSION = "update_session";
   private final Handler handler = new Handler(Looper.getMainLooper());
   private LocationManager manager;
   private MockProviders providers;
@@ -71,6 +72,11 @@ public final class LocationSessionService extends Service {
       new Runnable() {
         public void run() {
           if (!running) return;
+          // The home screen revokes the session synchronously. A tick can beat the STOP intent.
+          if (!SessionStore.running()) {
+            finish("");
+            return;
+          }
           long next = SystemClock.uptimeMillis() + mode.intervalMillis();
           try {
             long now = SystemClock.elapsedRealtime();
@@ -136,6 +142,15 @@ public final class LocationSessionService extends Service {
     }
     try {
       if (!APPLY.equals(intent.getAction())) throw new IllegalArgumentException("未知定位操作");
+      // An update queued before Stop must not start a session or move a later session's point.
+      if (intent.hasExtra(UPDATE_SESSION)
+          && (!running
+              || !SessionStore.running()
+              || intent.getLongExtra(UPDATE_SESSION, -1)
+                  != SessionStore.prefs(this).getLong("started", 0))) {
+        if (!running) stopSelf(id);
+        return START_NOT_STICKY;
+      }
       if (!running && google.needsCleanup()) {
         finish("");
         return START_NOT_STICKY;

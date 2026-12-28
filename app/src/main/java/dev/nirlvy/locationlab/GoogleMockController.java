@@ -142,9 +142,14 @@ final class GoogleMockController {
         });
   }
 
-  void stop() {
+  // The home button can cancel writes before Android delivers the service's STOP intent.
+  void cancelWrites() {
     desired = enabled = false;
     latest = null;
+  }
+
+  void stop() {
+    cancelWrites();
     // An outstanding enable/write must finish first. Its listener will call stop() again.
     if (busy || !needsCleanup() || !available()) return;
     complete(

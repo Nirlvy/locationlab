@@ -3,8 +3,11 @@ package dev.nirlvy.locationlab;
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
+import android.Manifest;
 import android.app.AlertDialog;
+import android.app.AppOpsManager;
 import android.content.Context;
+import android.location.LocationManager;
 import android.os.Bundle;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -12,9 +15,14 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.TextView;
+import com.google.android.gms.tasks.Task;
+import com.google.android.gms.tasks.TaskCompletionSource;
+import com.google.android.gms.tasks.Tasks;
 import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.LocationMode;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import org.junit.After;
 import org.junit.Before;
@@ -68,6 +76,110 @@ public class SessionHomeTest {
   }
 
   @Test
+  @Config(sdk = {28, 29, 35})
+  public void stopClickCancelsQueuedUpdatesBeforeServiceReceivesStop() {
+    var app = RuntimeEnvironment.getApplication();
+    shadowOf(app)
+        .grantPermissions(
+            Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION);
+    shadowOf(app.getSystemService(AppOpsManager.class))
+        .setMode(
+            AppOpsManager.OPSTR_MOCK_LOCATION,
+            android.os.Process.myUid(),
+            app.getPackageName(),
+            AppOpsManager.MODE_ALLOWED);
+    shadowOf(app.getSystemService(LocationManager.class)).setLocationEnabled(true);
+    refresh();
+    var pendingEnable = new TaskCompletionSource<Void>();
+    var writes = new ArrayList<Coordinate>();
+    var google =
+        new GoogleMockController(
+            app,
+            new GoogleMockController.Driver() {
+              public boolean available() {
+                return true;
+              }
+
+              public Task<Void> setMode(boolean enabled) {
+                return enabled ? pendingEnable.getTask() : Tasks.forResult(null);
+              }
+
+              public Task<Void> setLocation(Coordinate point) {
+                writes.add(point);
+                return Tasks.forResult(null);
+              }
+            });
+    ReflectionHelpers.setStaticField(GoogleMockController.class, "instance", google);
+    var ctrl = Robolectric.buildService(LocationSessionService.class).create();
+    var service = ctrl.get();
+    var driver = new MockProvidersTest.Fake();
+    ReflectionHelpers.setField(service, "providers", new MockProviders(driver, Set.of()));
+    try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+      var home = activity.get();
+      Button start = ReflectionHelpers.getField(home, "start");
+      Button stop = ReflectionHelpers.getField(home, "stop");
+      start.performClick();
+      var apply = shadowOf(home).getNextStartedService();
+      assertNotNull(apply);
+      service.onStartCommand(apply, 0, 1);
+      refresh();
+      assertTrue(SessionStore.active(app));
+      assertTrue(google.needsCleanup());
+      assertFalse(driver.sent.isEmpty());
+      assertTrue(stop.isEnabled());
+      ReflectionHelpers.setField(home, "candidate", new Coordinate(30, 110));
+      refresh();
+      assertEquals("更新定位", start.getText().toString());
+      start.performClick();
+      var update = shadowOf(home).getNextStartedService();
+      assertNotNull(update);
+      driver.sent.clear();
+      stop.performClick();
+      var command = shadowOf(home).getNextStartedService();
+      assertEquals(LocationSessionService.STOP, command.getAction());
+      assertFalse(SessionStore.running());
+      // Deliver the pending enable and scheduled ticks before Android dispatches STOP.
+      pendingEnable.setResult(null);
+      refresh();
+      assertEquals(
+          "System and Google writes after Stop",
+          List.of(0, 0),
+          List.of(driver.sent.size(), writes.size()));
+      service.onStartCommand(update, 0, 2);
+      assertFalse(SessionStore.running());
+      assertTrue(driver.sent.isEmpty());
+      service.onStartCommand(command, 0, 3);
+      refresh();
+      assertTrue(driver.installed.isEmpty());
+      assertTrue(driver.record.isEmpty());
+      assertFalse(SessionStore.needsCleanup(app));
+      assertTrue(start.isEnabled());
+      assertEquals("开始定位", start.getText().toString());
+      assertFalse(stop.isEnabled());
+      // An explicit new start and its own update still work. The obsolete update stays inert.
+      ReflectionHelpers.setField(home, "candidate", new Coordinate(31, 111));
+      start.performClick();
+      service.onStartCommand(shadowOf(home).getNextStartedService(), 0, 4);
+      assertTrue(SessionStore.active(app));
+      service.onStartCommand(update, 0, 5);
+      assertEquals(new Coordinate(31, 111), SessionStore.point(app));
+      ReflectionHelpers.setField(home, "candidate", new Coordinate(32, 112));
+      refresh();
+      assertEquals("更新定位", start.getText().toString());
+      start.performClick();
+      service.onStartCommand(shadowOf(home).getNextStartedService(), 0, 6);
+      assertEquals(new Coordinate(32, 112), SessionStore.point(app));
+      service.onStartCommand(command, 0, 7);
+      refresh();
+      assertFalse(SessionStore.running());
+      assertFalse(SessionStore.needsCleanup(app));
+      assertTrue(driver.installed.isEmpty());
+    } finally {
+      ctrl.destroy();
+    }
+  }
+
+  @Test
   public void pendingCleanupDisablesModeAndStartButKeepsStopAvailable() {
     Context app = RuntimeEnvironment.getApplication();
     app.getSharedPreferences("flp_experiment", Context.MODE_PRIVATE)
@@ -82,6 +194,7 @@ public class SessionHomeTest {
       TextView status = ReflectionHelpers.getField(home, "status");
       assertTrue(GoogleMockController.get(home).needsCleanup());
       assertFalse(status.getText().toString(), start.isEnabled());
+      assertEquals("等待清理", start.getText().toString());
       assertFalse(mode.isEnabled());
       assertTrue(stop.isEnabled());
       assertTrue(status.getText().toString().contains("Google"));
@@ -92,11 +205,13 @@ public class SessionHomeTest {
       SessionStore.prefs(app).edit().putStringSet("owned", Set.of("gps")).apply();
       refresh();
       assertFalse(start.isEnabled());
+      assertEquals("等待清理", start.getText().toString());
       assertFalse(mode.isEnabled());
       assertTrue(stop.isEnabled());
       SessionStore.prefs(app).edit().remove("owned").apply();
       refresh();
       assertTrue(start.isEnabled());
+      assertEquals("开始定位", start.getText().toString());
       assertTrue(mode.isEnabled());
       assertFalse(stop.isEnabled());
       assertNull(shadowOf(home).getNextStartedService());
