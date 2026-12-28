@@ -6,6 +6,7 @@ import android.content.*;
 import android.content.pm.ServiceInfo;
 import android.location.*;
 import android.location.provider.ProviderProperties;
+import android.net.Uri;
 import android.os.*;
 import dev.nirlvy.locationlab.access.AccessChecks;
 import dev.nirlvy.locationlab.access.LocationSources;
@@ -17,18 +18,43 @@ import java.util.*;
 
 public final class LocationSessionService extends Service {
   public static final String APPLY = "apply", STOP = "stop", RETRY = "retry";
-  static final String UPDATE_SESSION = "update_session";
+  private static final String START_AFTER = "start_after", UPDATE_SESSION = "update_session";
+  private static final String STOP_SESSION = "stop_session";
   private final Handler handler = new Handler(Looper.getMainLooper());
   private LocationManager manager;
   private MockProviders providers;
   private Coordinate point;
   private LocationMode mode;
+  private Uri notificationStop;
   private boolean running, retryMissing;
   private long nextRetry;
   private GoogleMockController google;
   private ScreenOffGuard screen;
   private RootLocationRequests rootRequests;
   private long wallTime, elapsedNanos, nextProviderCheck;
+
+  static Intent applyIntent(Context context, Coordinate point, LocationMode mode) {
+    return new Intent(context, LocationSessionService.class)
+        .setAction(APPLY)
+        .putExtra(
+            SessionStore.running() ? UPDATE_SESSION : START_AFTER,
+            SessionStore.prefs(context).getLong("started", 0))
+        .putExtra("lat", point.latitude())
+        .putExtra("lon", point.longitude())
+        .putExtra("mode", mode.id);
+  }
+
+  static Intent stopIntent(Context context) {
+    return new Intent(context, LocationSessionService.class)
+        .setAction(STOP)
+        .putExtra(STOP_SESSION, SessionStore.prefs(context).getLong("started", 0));
+  }
+
+  private boolean matchesStop(Intent intent) {
+    if (intent.getData() != null) return intent.getData().equals(notificationStop);
+    return intent.getLongExtra(STOP_SESSION, -1) == SessionStore.prefs(this).getLong("started", 0);
+  }
+
   private final BroadcastReceiver display =
       new BroadcastReceiver() {
         @Override
@@ -85,7 +111,8 @@ public final class LocationSessionService extends Service {
               throw new IllegalStateException("精确位置授权已撤销，请重新授权");
             if (!manager.isLocationEnabled()) throw new IllegalStateException("系统定位已关闭，模拟已停止");
             var connection = SessionStore.currentConnection();
-            if (!connection.allows(mode)) throw new IllegalStateException("Root 模块连接已断开，请检查作用域后重试");
+            if (!connection.allows(mode))
+              throw new IllegalStateException(SessionStore.moduleIssue(connection.state()));
             updateScreen(now);
             if (mode.usesMock) {
               boolean checkProviders = now >= nextProviderCheck;
@@ -100,7 +127,7 @@ public final class LocationSessionService extends Service {
             } else {
               checkRestrictedScope(SessionStore.audience, connection, now, false);
               // A periodic system module works without turning on a separate GPS request.
-              rootRequests.update(!SessionStore.observePeriodic(connection), now);
+              rootRequests.update(!SessionStore.observePeriodic(connection));
             }
             SessionStore.pulse();
             // Include binder work in the interval, and never emit a catch-up burst.
@@ -126,7 +153,8 @@ public final class LocationSessionService extends Service {
   @Override
   public int onStartCommand(Intent intent, int flags, int id) {
     if (intent == null || STOP.equals(intent.getAction())) {
-      finish("");
+      // A stopped service still accepts explicit cleanup, including after process recreation.
+      if (!running || (intent != null && matchesStop(intent))) finish("");
       return START_NOT_STICKY;
     }
     if (RETRY.equals(intent.getAction())) {
@@ -142,16 +170,15 @@ public final class LocationSessionService extends Service {
     }
     try {
       if (!APPLY.equals(intent.getAction())) throw new IllegalArgumentException("未知定位操作");
-      // An update queued before Stop must not start a session or move a later session's point.
-      if (intent.hasExtra(UPDATE_SESSION)
-          && (!running
-              || !SessionStore.running()
-              || intent.getLongExtra(UPDATE_SESSION, -1)
-                  != SessionStore.prefs(this).getLong("started", 0))) {
+      // Starts target an idle generation; updates target the current running generation.
+      // Between the UI's revocation and the STOP command neither operation is valid.
+      if (running != SessionStore.running()
+          || intent.getLongExtra(running ? UPDATE_SESSION : START_AFTER, -1)
+              != SessionStore.prefs(this).getLong("started", 0)) {
         if (!running) stopSelf(id);
         return START_NOT_STICKY;
       }
-      if (!running && google.needsCleanup()) {
+      if (!running && (google.needsCleanup() || SessionStore.rootWaitMillis(this) > 0)) {
         finish("");
         return START_NOT_STICKY;
       }
@@ -162,7 +189,8 @@ public final class LocationSessionService extends Service {
       if (requestedMode == null) throw new IllegalArgumentException("未知模式");
       var connection = SessionStore.currentConnection();
       if (!connection.allows(requestedMode))
-        throw new IllegalStateException("未连接可用的 Root 模块，请检查作用域或选择无 Root 模式");
+        throw new IllegalStateException(
+            SessionStore.moduleIssue(connection.state()) + "，可选择无 Root 模式");
       if (running && mode != requestedMode) throw new IllegalStateException("停止后才能切换模式");
       if (!manager.isLocationEnabled()) throw new IllegalStateException("请先打开系统定位");
       if (!AccessChecks.granted(this, Manifest.permission.ACCESS_FINE_LOCATION))
@@ -178,12 +206,17 @@ public final class LocationSessionService extends Service {
       NotificationManager nm = getSystemService(NotificationManager.class);
       nm.createNotificationChannel(
           new NotificationChannel("simulation", "定位模拟", NotificationManager.IMPORTANCE_LOW));
+      // Extras do not distinguish PendingIntents. Allocate the identity before startForeground
+      // and keep it across point changes, while the session's "started" time is recorded later.
+      if (!running) notificationStop = Uri.parse("locationlab://stop/" + UUID.randomUUID());
       PendingIntent stop =
           PendingIntent.getService(
               this,
               2,
-              new Intent(this, LocationSessionService.class).setAction(STOP),
-              PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+              new Intent(this, LocationSessionService.class)
+                  .setAction(STOP)
+                  .setData(notificationStop),
+              PendingIntent.FLAG_IMMUTABLE);
       PendingIntent open =
           PendingIntent.getActivity(
               this,
@@ -310,6 +343,8 @@ public final class LocationSessionService extends Service {
 
   private void stopUpdates() {
     running = false;
+    point = null;
+    notificationStop = null;
     retryMissing = false;
     handler.removeCallbacks(tick);
     if (screen != null) {
@@ -327,9 +362,9 @@ public final class LocationSessionService extends Service {
     google.stop();
   }
 
-  private void finish(String error) {
-    stopUpdates();
+  private void endSession(String error) {
     SessionStore.stop(this, error);
+    stopUpdates();
     providers.cleanup();
     if (providers.needsCleanup())
       SessionStore.prefs(this)
@@ -341,6 +376,10 @@ public final class LocationSessionService extends Service {
                   : "请先恢复定点的模拟位置授权，再点停止清理")
           .apply();
     stopForeground(STOP_FOREGROUND_REMOVE);
+  }
+
+  private void finish(String error) {
+    endSession(error);
     stopSelf();
   }
 
@@ -351,9 +390,8 @@ public final class LocationSessionService extends Service {
 
   @Override
   public void onDestroy() {
-    if (running) stopUpdates();
-    SessionStore.stop(this, SessionStore.prefs(this).getString("error", ""));
-    providers.cleanup();
+    // stopWithTask bypasses onTaskRemoved. A previous finish() already released its resources.
+    if (running) endSession(SessionStore.prefs(this).getString("error", ""));
     super.onDestroy();
   }
 

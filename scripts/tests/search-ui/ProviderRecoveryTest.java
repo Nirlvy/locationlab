@@ -7,16 +7,21 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.AppOpsManager;
+import android.app.PendingIntent;
 import android.content.Intent;
 import android.location.Location;
 import android.location.LocationManager;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
+import com.google.android.gms.tasks.Task;
+import com.google.android.gms.tasks.TaskCompletionSource;
+import com.google.android.gms.tasks.Tasks;
 import dev.nirlvy.locationlab.access.UiKit;
 import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.LocationMode;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import org.junit.After;
@@ -25,6 +30,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowAlertDialog;
 import org.robolectric.util.ReflectionHelpers;
@@ -53,8 +59,8 @@ public class ProviderRecoveryTest {
     SessionStore.stop(RuntimeEnvironment.getApplication(), "");
   }
 
-  @Test
-  public void serviceCoalescesRetryAndRestoresMissingChannelOnLaterPointChange() {
+  private static ServiceController<LocationSessionService> serviceWith(
+      MockProvidersTest.Fake driver) {
     var app = RuntimeEnvironment.getApplication();
     shadowOf(app)
         .grantPermissions(
@@ -65,23 +71,197 @@ public class ProviderRecoveryTest {
             android.os.Process.myUid(),
             app.getPackageName(),
             AppOpsManager.MODE_ALLOWED);
-    var looper = shadowOf(Looper.getMainLooper());
-    looper.idleFor(Duration.ofSeconds(2));
+    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2));
     var ctrl = Robolectric.buildService(LocationSessionService.class).create();
     var service = ctrl.get();
     var manager = shadowOf(service.getSystemService(LocationManager.class));
     manager.setLocationEnabled(true);
     manager.removeProvider("fused");
+    ReflectionHelpers.setField(service, "providers", new MockProviders(driver, driver.record));
+    return ctrl;
+  }
+
+  private static Intent apply(LocationSessionService service) {
+    return LocationSessionService.applyIntent(service, TARGET, LocationMode.MOCK);
+  }
+
+  private static PendingIntent notificationStop(LocationSessionService service) {
+    var notice = shadowOf(service).getLastForegroundNotification();
+    assertNotNull(notice);
+    assertEquals("停止", notice.actions[0].title.toString());
+    return notice.actions[0].actionIntent;
+  }
+
+  @Test
+  public void notificationSurvivesPointChangesButOldStopsCannotEndTheNextSession() {
+    var driver = new MockProvidersTest.Fake();
+    var ctrl = serviceWith(driver);
+    var service = ctrl.get();
+    try {
+      service.onStartCommand(apply(service), 0, 1);
+      var firstAction = notificationStop(service);
+      Intent oldNotification = new Intent(shadowOf(firstAction).getSavedIntent());
+      var oldHomeStop = LocationSessionService.stopIntent(service);
+      service.onStartCommand(apply(service).putExtra("lat", 32d), 0, 2);
+      assertEquals(new Coordinate(32, 111), SessionStore.point(service));
+      service.onStartCommand(oldNotification, 0, 3);
+      assertFalse(SessionStore.running());
+      assertTrue(driver.record.isEmpty());
+      assertTrue(shadowOf(service).isForegroundStopped());
+
+      service.onStartCommand(apply(service), 0, 4);
+      var current = shadowOf(notificationStop(service)).getSavedIntent();
+      assertFalse(oldNotification.filterEquals(current));
+      assertTrue(oldNotification.filterEquals(shadowOf(firstAction).getSavedIntent()));
+      driver.sent.clear();
+      service.onStartCommand(oldNotification, 0, 5);
+      service.onStartCommand(oldHomeStop, 0, 6);
+      service.onStartCommand(new Intent(LocationSessionService.STOP), 0, 7);
+      shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+      assertTrue(SessionStore.active(service));
+      assertEquals(TWO, driver.installed);
+      assertFalse(driver.sent.isEmpty());
+
+      service.onStartCommand(current, 0, 8);
+      driver.sent.clear();
+      shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1));
+      assertFalse(SessionStore.running());
+      assertTrue(driver.sent.isEmpty());
+      assertTrue(driver.installed.isEmpty());
+      assertTrue(driver.record.isEmpty());
+    } finally {
+      ctrl.destroy();
+    }
+  }
+
+  @Test
+  public void notificationStopAfterRevocationRetainsOwnershipUntilExplicitCleanup() {
+    var driver = new MockProvidersTest.Fake();
+    var ctrl = serviceWith(driver);
+    var service = ctrl.get();
+    try {
+      service.onStartCommand(apply(service), 0, 1);
+      var stop = shadowOf(notificationStop(service)).getSavedIntent();
+      var ops = shadowOf(service.getSystemService(AppOpsManager.class));
+      String op = AppOpsManager.OPSTR_MOCK_LOCATION;
+      int uid = android.os.Process.myUid();
+      ops.setMode(op, uid, service.getPackageName(), AppOpsManager.MODE_IGNORED);
+      driver.allowed = false;
+      service.onStartCommand(stop, 0, 2);
+      assertFalse(SessionStore.running());
+      assertEquals(TWO, driver.record);
+      var prefs = SessionStore.prefs(service);
+      assertTrue(prefs.getString("error", "").contains("恢复定点的模拟位置授权"));
+
+      ops.setMode(op, uid, service.getPackageName(), AppOpsManager.MODE_ALLOWED);
+      driver.allowed = true;
+      service.onStartCommand(LocationSessionService.stopIntent(service), 0, 3);
+      assertTrue(driver.record.isEmpty());
+      assertTrue(driver.installed.isEmpty());
+      assertTrue(prefs.getString("error", "").isEmpty());
+      assertFalse(SessionStore.running());
+    } finally {
+      ctrl.destroy();
+    }
+  }
+
+  @Test
+  public void taskRemovalHandlesLateGoogleEnableAndPartialProviderCleanup() {
+    var driver = new MockProvidersTest.Fake();
+    var ctrl = serviceWith(driver);
+    var service = ctrl.get();
+    var pending = new TaskCompletionSource<Void>();
+    List<String> calls = new ArrayList<>();
+    var google =
+        new GoogleMockController(
+            service.getApplication(),
+            new GoogleMockController.Driver() {
+              public boolean available() {
+                return true;
+              }
+
+              public Task<Void> setMode(boolean enabled) {
+                calls.add(enabled ? "enable" : "disable");
+                return enabled ? pending.getTask() : Tasks.forResult(null);
+              }
+
+              public Task<Void> setLocation(Coordinate point) {
+                calls.add("write");
+                return Tasks.forResult(null);
+              }
+            });
+    ReflectionHelpers.setField(service, "google", google);
+    service.onStartCommand(apply(service), 0, 1);
+    assertEquals(List.of("enable"), calls);
+    assertEquals(TWO, driver.record);
+    driver.sent.clear();
+    driver.failRemove.add("network");
+    // stopWithTask=true triggers destruction directly, without onTaskRemoved or an explicit STOP.
+    ctrl.destroy();
+    assertFalse(SessionStore.running());
+    assertTrue(shadowOf(service).isForegroundStopped());
+    assertEquals(Set.of("network"), driver.record);
+    assertTrue(SessionStore.prefs(service).getString("error", "").contains("未能清理"));
+    assertTrue(google.needsCleanup());
+    pending.setResult(null);
+    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2));
+    assertTrue(driver.sent.isEmpty());
+    assertEquals(List.of("enable", "disable"), calls);
+    assertFalse(google.needsCleanup());
+
+    driver.failRemove.clear();
+    var retry = serviceWith(driver);
+    try {
+      var recreated = retry.get();
+      recreated.onStartCommand(LocationSessionService.stopIntent(recreated), 0, 1);
+      assertTrue(driver.record.isEmpty());
+      assertTrue(driver.installed.isEmpty());
+      assertFalse(SessionStore.running());
+    } finally {
+      retry.destroy();
+    }
+  }
+
+  @Test
+  public void duplicateStartCannotReactivateARevokedSessionBeforeOrAfterStopArrives() {
+    var driver = new MockProvidersTest.Fake();
+    var ctrl = serviceWith(driver);
+    var service = ctrl.get();
+    try {
+      Intent first = apply(service);
+      service.onStartCommand(first, 0, 1);
+      assertTrue(SessionStore.active(service));
+      var stop = LocationSessionService.stopIntent(service);
+      SessionStore.stop(service, "");
+      driver.sent.clear();
+      service.onStartCommand(first, 0, 2);
+      service.onStartCommand(apply(service), 0, 3);
+      assertFalse(SessionStore.running());
+      assertTrue(driver.sent.isEmpty());
+      service.onStartCommand(stop, 0, 4);
+      service.onStartCommand(first, 0, 5);
+      assertFalse(SessionStore.running());
+      assertTrue(driver.sent.isEmpty());
+      assertTrue(driver.installed.isEmpty());
+      assertTrue(driver.record.isEmpty());
+      service.onStartCommand(apply(service), 0, 6);
+      assertTrue(SessionStore.active(service));
+      service.onStartCommand(new Intent(first).putExtra("lat", 29d), 0, 7);
+      assertEquals(TARGET, SessionStore.point(service));
+    } finally {
+      ctrl.destroy();
+    }
+  }
+
+  @Test
+  public void serviceCoalescesRetryAndRestoresMissingChannelOnLaterPointChange() {
     var driver = new MockProvidersTest.Fake();
     driver.busy.add("network");
-    ReflectionHelpers.setField(service, "providers", new MockProviders(driver, Set.of()));
+    var ctrl = serviceWith(driver);
+    var service = ctrl.get();
+    var looper = shadowOf(Looper.getMainLooper());
     try {
-      var apply =
-          new Intent(service, LocationSessionService.class)
-              .setAction(LocationSessionService.APPLY)
-              .putExtra("mode", LocationMode.MOCK.id)
-              .putExtra("lat", TARGET.latitude())
-              .putExtra("lon", TARGET.longitude());
+      var apply = apply(service);
       service.onStartCommand(apply, 0, 1);
       var prefs = SessionStore.prefs(service);
       assertTrue(prefs.getString("error", ""), SessionStore.active(service));
@@ -103,14 +283,14 @@ public class ProviderRecoveryTest {
       assertEquals(List.of("network"), driver.attempts);
       assertEquals(TARGET, SessionStore.point(service));
       driver.busy.clear();
-      service.onStartCommand(apply.putExtra("lat", 30d), 0, 5);
+      service.onStartCommand(apply(service).putExtra("lat", 30d), 0, 5);
       assertEquals(List.of("network", "network"), driver.attempts);
       assertEquals(TWO, driver.record);
       assertEquals(started, prefs.getLong("started", -1));
       assertEquals(new Coordinate(30, 111), SessionStore.point(service));
       assertFalse(prefs.getBoolean("provider_retryable", true));
       assertTrue(prefs.getString("provider_warning", "").isEmpty());
-      service.onStartCommand(new Intent(LocationSessionService.STOP), 0, 6);
+      service.onStartCommand(LocationSessionService.stopIntent(service), 0, 6);
       service.onStartCommand(retry, 0, 7);
       looper.idleFor(Duration.ofSeconds(1));
       assertFalse(SessionStore.running());

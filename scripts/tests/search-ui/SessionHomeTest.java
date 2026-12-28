@@ -20,6 +20,7 @@ import com.google.android.gms.tasks.TaskCompletionSource;
 import com.google.android.gms.tasks.Tasks;
 import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.LocationMode;
+import dev.nirlvy.locationlab.core.RootAvailability;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -171,11 +172,99 @@ public class SessionHomeTest {
       assertEquals(new Coordinate(32, 112), SessionStore.point(app));
       service.onStartCommand(command, 0, 7);
       refresh();
+      assertTrue(SessionStore.running());
+      stop.performClick();
+      service.onStartCommand(shadowOf(home).getNextStartedService(), 0, 8);
+      refresh();
       assertFalse(SessionStore.running());
       assertFalse(SessionStore.needsCleanup(app));
       assertTrue(driver.installed.isEmpty());
     } finally {
       ctrl.destroy();
+    }
+  }
+
+  @Test
+  @Config(sdk = {28, 31, 33, 34, 35})
+  public void unsupportedRootRemainsOffUntilUserChoosesAnAvailableMode() {
+    RuntimeEnvironment.setFontScale(1.3f);
+    var app = RuntimeEnvironment.getApplication();
+    app.getSharedPreferences("config", Context.MODE_PRIVATE)
+        .edit()
+        .putString("mode", "root")
+        .apply();
+    refresh();
+    SessionStore.modules.rejectSystem(
+        SystemClock.elapsedRealtime(),
+        BuildConfig.VERSION_NAME,
+        RootAvailability.State.UNSUPPORTED);
+    SessionStore.prefs(app).edit().putString("error", "上次 Root 失败").apply();
+    try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+      var home = activity.get();
+      Button start = ReflectionHelpers.getField(home, "start");
+      Button mode = ReflectionHelpers.getField(home, "modeButton");
+      TextView status = ReflectionHelpers.getField(home, "status");
+      assertFalse(start.isEnabled());
+      assertTrue(status.getText().toString().contains("不兼容"));
+      assertEquals("root", home.getSharedPreferences("config", 0).getString("mode", ""));
+      assertTrue(mode.performClick());
+      var sheet = ShadowAlertDialog.getLatestAlertDialog();
+      var content = sheet.getWindow().getDecorView();
+      assertFalse(find(content, "仅 Root 模块 · 无需模拟位置授权").isEnabled());
+      assertTrue(find(content, "无 Root · 系统模拟").performClick());
+      assertTrue(start.isEnabled());
+      assertEquals("mock", home.getSharedPreferences("config", 0).getString("mode", ""));
+      assertFalse(status.getText().toString().contains("上次 Root 失败"));
+      assertNull(shadowOf(home).getNextStartedService());
+      assertFalse(SessionStore.running());
+    }
+  }
+
+  @Test
+  public void rootReceiptIsDistinctFromConnectionAndWaitEndsWithoutRestarting() {
+    RuntimeEnvironment.setFontScale(1.3f);
+    var app = RuntimeEnvironment.getApplication();
+    refresh();
+    app.getSharedPreferences("config", 0).edit().putString("mode", "root").apply();
+    SessionStore.modules.system(SystemClock.elapsedRealtime(), BuildConfig.VERSION_NAME, 1, true);
+    try (var activity = Robolectric.buildActivity(MainActivity.class).setup()) {
+      var home = activity.get();
+      Button start = ReflectionHelpers.getField(home, "start");
+      Button mode = ReflectionHelpers.getField(home, "modeButton");
+      Button stop = ReflectionHelpers.getField(home, "stop");
+      TextView status = ReflectionHelpers.getField(home, "status");
+      SessionStore.update(app, new Coordinate(30, 110), LocationMode.ROOT, false);
+      refresh();
+      assertTrue(status.getText().toString().contains("等待当前点受理"));
+      assertTrue(status.getText().toString().contains("新位置待应用"));
+      ReflectionHelpers.setField(home, "candidate", new Coordinate(30, 110));
+      SessionStore.pulse();
+      SessionStore.issuedRootPoint(SessionStore.beat(), true);
+      refresh();
+      assertTrue(status.getText().toString().contains("接收端待核对"));
+      assertTrue(stop.isEnabled());
+      assertTrue(stop.performClick());
+      var intent = shadowOf(home).getNextStartedService();
+      assertEquals(LocationSessionService.STOP, intent.getAction());
+      shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(225));
+      assertTrue(status.getText().toString().contains("会话到期"));
+      assertFalse(mode.isEnabled());
+      assertFalse(start.isEnabled());
+      assertFalse(stop.isEnabled());
+      assertTrue(start.getText().toString().contains("秒"));
+      assertEquals(0, start.getLayout().getEllipsisCount(0));
+      assertTrue(find(home.getWindow().getDecorView(), "设置").performClick());
+      var settings = ShadowAlertDialog.getLatestAlertDialog();
+      var scope = find(settings.getWindow().getDecorView(), "Root 测试范围");
+      assertFalse(scope.isEnabled());
+      SessionStore.modules.system(SystemClock.elapsedRealtime(), BuildConfig.VERSION_NAME, 1, true);
+      shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3));
+      assertTrue(scope.isEnabled());
+      settings.dismiss();
+      assertTrue(start.isEnabled());
+      assertTrue(mode.isEnabled());
+      assertFalse(SessionStore.running());
+      assertNull(shadowOf(home).getNextStartedService());
     }
   }
 

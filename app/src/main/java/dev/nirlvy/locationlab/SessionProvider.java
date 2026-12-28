@@ -11,6 +11,7 @@ import dev.nirlvy.locationlab.access.DebugOptions;
 import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.GlobalScope;
 import dev.nirlvy.locationlab.core.LocationMode;
+import dev.nirlvy.locationlab.core.RootAvailability;
 import java.util.HashSet;
 
 /** Read-only active test coordinates. Only the owner's built-in diagnostics can read detail. */
@@ -48,11 +49,16 @@ public final class SessionProvider extends ContentProvider {
             && !system
             && !GlobalScope.application(caller, owner, callerPackage, SessionStore.PACKAGE))
       throw new SecurityException("不允许读取此会话");
+    var audience = SessionStore.audience;
+    if (!system
+        && caller != owner
+        && (audience.restricted()
+            || !RootTestScope.trustedReader(getContext(), caller, callerPackage)))
+      return new Bundle();
     var p = SessionStore.prefs(getContext());
     var clients = SessionStore.clients;
     boolean live = SessionStore.active(getContext());
     LocationMode mode = LocationMode.from(p.getString("mode", ""));
-    var audience = SessionStore.audience;
     // In a restricted test only Android may obtain the point for normal location delivery.
     // This also closes direct session reads by app modules, including the chosen test client.
     if (!diagnostic && !system && audience.restricted()) return new Bundle();
@@ -60,17 +66,28 @@ public final class SessionProvider extends ContentProvider {
     boolean report =
         !diagnostic && extras != null && !extras.getString("module_version", "").isBlank();
     if (system && report) {
-      SessionStore.modules.system(
-          now,
-          extras.getString("module_version"),
-          extras.getInt("system_routes", 0),
-          extras.getBoolean("system_periodic"));
+      String version = extras.getString("module_version");
+      if (!extras.containsKey("system_safe"))
+        SessionStore.modules.rejectSystem(now, version, RootAvailability.State.CHECK_REQUIRED);
+      else if (!extras.getBoolean("system_safe"))
+        SessionStore.modules.rejectSystem(now, version, RootAvailability.State.UNSUPPORTED);
+      else if (extras.getBoolean("system_fault"))
+        SessionStore.modules.rejectSystem(now, version, RootAvailability.State.SYSTEM_ERROR);
+      else
+        SessionStore.modules.system(
+            now, version, extras.getInt("system_routes", 0), extras.getBoolean("system_periodic"));
     } else if (report && caller != owner) {
       SessionStore.modules.application(
           now, extras.getString("module_version"), SessionStore.moduleLoaded);
     }
     boolean current = report && BuildConfig.VERSION_NAME.equals(extras.getString("module_version"));
-    boolean active = live && mode == LocationMode.ROOT && current;
+    boolean active =
+        live
+            && mode == LocationMode.ROOT
+            && current
+            && (system
+                ? SessionStore.currentConnection().state() == RootAvailability.State.SYSTEM
+                : caller != owner && SessionStore.currentConnection().allows(LocationMode.ROOT));
     boolean collect = debug && active;
     if (collect && system) {
       int count = Math.max(0, extras.getInt("system_replacements", 0));
@@ -130,16 +147,13 @@ public final class SessionProvider extends ContentProvider {
           p.getLong("sdk_skipped", 0) + Math.max(0, extras.getInt("sdk_skipped", 0)));
       if (!extras.getString("sdk_error", "").isBlank())
         edit.putString("sdk_error", reportText(extras, "sdk_error"));
-      if (sdkRewrites > 0) {
-        edit.putString("sdk_last_package", callerPackage)
-            .putLong("sdk_delivered_at", extras.getLong("sdk_delivered_at", 0))
-            .putString("sdk_coord_type", reportText(extras, "sdk_coord_type"))
-            .putLong("sdk_lat", Double.doubleToLongBits(extras.getDouble("sdk_lat")))
-            .putLong("sdk_lon", Double.doubleToLongBits(extras.getDouble("sdk_lon")));
-      }
+      // Diagnostics need the datum, never a second persistent copy of the test point.
+      if (sdkRewrites > 0) edit.putString("sdk_coord_type", reportText(extras, "sdk_coord_type"));
       edit.apply();
     }
     Bundle result = new Bundle();
+    if (system && report && current && !live && !SessionStore.running())
+      result.putBoolean("reset_fault", true);
     result.putBoolean("active", active);
     result.putBoolean("debug", collect);
     // Never return a previous session’s coordinates.
@@ -147,7 +161,16 @@ public final class SessionProvider extends ContentProvider {
       Coordinate point = SessionStore.point(getContext());
       result.putDouble("lat", point.latitude());
       result.putDouble("lon", point.longitude());
-      result.putLong("beat", SessionStore.beat());
+      long beat = SessionStore.beat();
+      result.putLong("beat", beat);
+      if (active)
+        SessionStore.issuedRootPoint(
+            beat,
+            system
+                && extras.getBoolean("system_periodic")
+                && extras.getBoolean("point_accepted")
+                && extras.getLong("periodic_session", -1) == p.getLong("started", 0)
+                && extras.getLong("periodic_applied", -1) == p.getLong("applied", 0));
     }
     result.putString("scope", "all");
     result.putInt("owner_uid", owner);

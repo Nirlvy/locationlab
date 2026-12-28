@@ -46,6 +46,7 @@ public class RootTestScopeTest {
   public void stop() {
     ShadowBinder.reset();
     SessionStore.stop(app, "");
+    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(SessionStore.rootWaitMillis(app)));
     RootTestScope.ALL.save(app);
   }
 
@@ -113,6 +114,45 @@ public class RootTestScopeTest {
   }
 
   @Test
+  public void unrestrictedDoesNotGrantDirectCoordinatesToUnrelatedOrRevokedReaders() {
+    var provider = Robolectric.buildContentProvider(SessionProvider.class).create().get();
+    var pm = shadowOf(app.getPackageManager());
+    install(NAME, uid, true, true);
+    var local = pm.getInternalMutablePackageInfo(app.getPackageName());
+    var participant = pm.getInternalMutablePackageInfo(NAME);
+    local.signatures = new Signature[] {new Signature("1122")};
+    participant.signatures = new Signature[] {new Signature("3344")};
+    SessionStore.update(app, new Coordinate(30, 110), LocationMode.ROOT, false);
+    SessionStore.modules.system(SystemClock.elapsedRealtime(), BuildConfig.VERSION_NAME, 1, true);
+    var report = new Bundle();
+    report.putString("module_version", BuildConfig.VERSION_NAME);
+    ShadowBinder.setCallingUid(uid);
+    shadowOf(provider).setCallingPackage(NAME);
+    assertTrue(provider.call("read", null, report).isEmpty());
+    assertThrows(SecurityException.class, () -> provider.call("diagnose", null, null));
+    participant.signatures = local.signatures;
+    assertTrue(RootTestScope.trustedReader(app, uid, NAME));
+    assertFalse(RootTestScope.trustedReader(app, uid + 1, NAME));
+    SessionProvider.setDebug(app, true);
+    report.putInt("sdk_rewrites", 1);
+    report.putDouble("sdk_lat", 30);
+    report.putDouble("sdk_lon", 110);
+    report.putString("sdk_coord_type", "WGS84");
+    assertTrue(provider.call("read", null, report).containsKey("lat"));
+    var prefs = SessionStore.prefs(app);
+    assertEquals("WGS84", prefs.getString("sdk_coord_type", ""));
+    assertFalse(prefs.contains("sdk_lat"));
+    assertFalse(prefs.contains("sdk_lon"));
+    assertFalse(prefs.contains("sdk_last_package"));
+    SessionProvider.setDebug(app, false);
+    participant.requestedPermissionsFlags[0] = 0;
+    assertTrue(provider.call("read", null, report).isEmpty());
+    participant.requestedPermissionsFlags[0] = PackageInfo.REQUESTED_PERMISSION_GRANTED;
+    participant.applicationInfo.flags &= ~ApplicationInfo.FLAG_DEBUGGABLE;
+    assertTrue(provider.call("read", null, report).isEmpty());
+  }
+
+  @Test
   public void onlySystemSeesAnActiveRestrictedPointAndOnlySelectedUidAndNameMatch() {
     var provider = Robolectric.buildContentProvider(SessionProvider.class).create().get();
     var target = install(NAME, uid, true, true);
@@ -121,6 +161,7 @@ public class RootTestScopeTest {
     assertThrows(IllegalStateException.class, () -> RootTestScope.ALL.save(app));
     Bundle report = new Bundle();
     report.putString("module_version", BuildConfig.VERSION_NAME);
+    report.putBoolean("system_safe", true);
     report.putBoolean("system_periodic", true);
     for (int id : new int[] {uid, uid + 1}) {
       ShadowBinder.setCallingUid(id);
@@ -142,17 +183,72 @@ public class RootTestScopeTest {
     assertFalse(scope.permits(uid + 100000, NAME));
     SessionStore.stop(app, "");
     assertFalse(provider.call("read", null, report).containsKey("lat"));
+    assertThrows(IllegalStateException.class, () -> RootTestScope.ALL.save(app));
+    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(3501));
     assertEquals(target, RootTestScope.selected(app));
     SessionStore.update(app, new Coordinate(30, 110), LocationMode.MOCK, false);
     assertFalse(SessionStore.audience.restricted());
   }
 
   private Intent startCommand() {
-    return new Intent(app, LocationSessionService.class)
-        .setAction(LocationSessionService.APPLY)
-        .putExtra("mode", LocationMode.ROOT.id)
-        .putExtra("lat", 31d)
-        .putExtra("lon", 111d);
+    return LocationSessionService.applyIntent(app, new Coordinate(31, 111), LocationMode.ROOT);
+  }
+
+  private Bundle systemRead(SessionProvider provider, Bundle report) {
+    ShadowBinder.setCallingUid(Process.SYSTEM_UID);
+    shadowOf(provider).setCallingPackage("android");
+    try {
+      return provider.call("read", null, report);
+    } finally {
+      ShadowBinder.reset();
+    }
+  }
+
+  @Test
+  @Config(sdk = {31, 33, 34, 35})
+  public void runningFaultRevokesReadsBeforeServiceTickAndRecoveryRequiresManualRestart() {
+    var provider = Robolectric.buildContentProvider(SessionProvider.class).create().get();
+    var report = new Bundle();
+    report.putString("module_version", BuildConfig.VERSION_NAME);
+    report.putBoolean("system_safe", true);
+    report.putBoolean("system_periodic", true);
+    report.putInt("system_routes", 1);
+    var ctrl = Robolectric.buildService(LocationSessionService.class).create();
+    var looper = shadowOf(Looper.getMainLooper());
+    try {
+      var service = ctrl.get();
+      shadowOf(service.getSystemService(LocationManager.class)).setLocationEnabled(true);
+      assertFalse(systemRead(provider, report).getBoolean("active"));
+      service.onStartCommand(startCommand(), 0, 1);
+      assertTrue(SessionStore.active(app));
+      assertTrue(systemRead(provider, report).containsKey("lat"));
+
+      report.putBoolean("system_fault", true);
+      var rejected = systemRead(provider, report);
+      assertFalse(rejected.containsKey("lat"));
+      assertFalse(rejected.getBoolean("reset_fault"));
+      looper.idleFor(Duration.ofMillis(1100));
+      assertFalse(SessionStore.running());
+      assertTrue(SessionStore.prefs(app).getString("error", "").contains("系统定位接口异常"));
+      assertTrue(systemRead(provider, report).getBoolean("reset_fault"));
+      long remaining = SessionStore.rootWaitMillis(app);
+      assertTrue(remaining > 0);
+
+      report.putBoolean("system_fault", false);
+      assertFalse(systemRead(provider, report).getBoolean("active"));
+      service.onStartCommand(startCommand(), 0, 2);
+      assertFalse(SessionStore.running());
+      assertEquals(remaining, SessionStore.rootWaitMillis(app));
+      looper.idleFor(Duration.ofMillis(remaining));
+      assertFalse(SessionStore.needsCleanup(app));
+      assertFalse(SessionStore.running());
+      assertFalse(systemRead(provider, report).containsKey("lat"));
+      service.onStartCommand(startCommand(), 0, 3);
+      assertTrue(SessionStore.active(app));
+    } finally {
+      ctrl.destroy();
+    }
+    assertFalse(SessionStore.running());
   }
 
   @Test

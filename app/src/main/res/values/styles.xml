@@ -6,5 +6,5 @@
         <item name="android:windowLightStatusBar">true</item><item name="android:windowLightNavigationBar">true</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
-    <string-array name="xposed_scope"><item>android</item><item>com.autonavi.minimap</item></string-array>
+    <string-array name="xposed_scope"><item>android</item></string-array>
 </resources>

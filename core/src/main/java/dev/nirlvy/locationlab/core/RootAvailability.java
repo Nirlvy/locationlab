@@ -7,6 +7,9 @@ public final class RootAvailability {
   public enum State {
     UNAVAILABLE,
     VERSION_MISMATCH,
+    CHECK_REQUIRED,
+    UNSUPPORTED,
+    SYSTEM_ERROR,
     NO_ROUTES,
     APP,
     SYSTEM;
@@ -25,7 +28,8 @@ public final class RootAvailability {
 
   private final String version;
   private long systemSeen, appSeen;
-  private boolean compatible, periodic;
+  private State systemState = State.UNAVAILABLE;
+  private boolean periodic;
   private int routes;
 
   public RootAvailability(String version) {
@@ -35,9 +39,26 @@ public final class RootAvailability {
   // Only SessionProvider's SYSTEM_UID branch is allowed to record this report.
   public synchronized void system(long now, String reported, int routes, boolean periodic) {
     this.systemSeen = now;
-    this.compatible = version.equals(reported);
     this.routes = Math.max(0, routes);
     this.periodic = periodic;
+    systemState =
+        !version.equals(reported)
+            ? State.VERSION_MISMATCH
+            : this.routes > 0 || periodic ? State.SYSTEM : State.NO_ROUTES;
+  }
+
+  /**
+   * A failed safety check invalidates the previous heartbeat, even if the module still reports
+   * routes.
+   */
+  public synchronized void rejectSystem(long now, String reported, State reason) {
+    if (reason != State.CHECK_REQUIRED
+        && reason != State.UNSUPPORTED
+        && reason != State.SYSTEM_ERROR) throw new IllegalArgumentException("无效的系统兼容性状态");
+    systemSeen = now;
+    systemState = version.equals(reported) ? reason : State.VERSION_MISMATCH;
+    periodic = false;
+    routes = 0;
   }
 
   // An ordinary app's self-reported version alone is insufficient. The framework must
@@ -48,10 +69,9 @@ public final class RootAvailability {
 
   public synchronized State state(long now) {
     boolean system = Lease.alive(true, systemSeen, now, TTL);
-    if (system && compatible && (routes > 0 || periodic)) return State.SYSTEM;
+    if (system) return systemState;
     if (Lease.alive(true, appSeen, now, TTL)) return State.APP;
-    if (!system) return State.UNAVAILABLE;
-    return compatible ? State.NO_ROUTES : State.VERSION_MISMATCH;
+    return State.UNAVAILABLE;
   }
 
   public synchronized Snapshot snapshot(long now) {

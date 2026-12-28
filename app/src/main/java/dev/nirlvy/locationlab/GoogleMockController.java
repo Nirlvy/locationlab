@@ -62,6 +62,7 @@ final class GoogleMockController {
     }
   }
 
+  private static final long SLOW_OPERATION_MS = 15_000;
   private static GoogleMockController instance;
   private final Driver driver;
   private final SharedPreferences prefs;
@@ -93,14 +94,24 @@ final class GoogleMockController {
     return !desired && busy;
   }
 
+  private boolean slowOperation() {
+    return busy && SystemClock.elapsedRealtime() - pendingSince >= SLOW_OPERATION_MS;
+  }
+
+  // Reading status must never cancel, retry or release a pending FLP operation.
+  String runningWarning() {
+    if (!desired || !slowOperation()) return "";
+    return enabled ? "Google 融合定位写入尚未确认" : "Google 融合定位启用尚未确认";
+  }
+
   String status() {
     if (cleanupInProgress()) {
       // A timeout cannot cancel setMockMode(true). Never treat a late result as a clean handoff.
-      if (SystemClock.elapsedRealtime() - pendingSince >= 15_000)
-        return "Google 清理尚未确认。若持续无响应，请在系统设置中强行停止定点，重新打开后点停止清理";
+      if (slowOperation()) return "Google 清理尚未确认。若持续无响应，请在系统设置中强行停止定点，重新打开后点停止清理";
       return "正在停止 Google 模拟，等待服务确认…";
     }
-    return status;
+    String warning = runningWarning();
+    return warning.isEmpty() ? status : warning;
   }
 
   private boolean available() {

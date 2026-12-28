@@ -35,6 +35,7 @@ final class SystemLocationHook {
   private static volatile boolean debug;
   private static volatile String error = "";
   private static int routes;
+  private static volatile boolean safetyReady;
   // Only the session worker creates these results. Do not count them again as provider fixes.
   private static volatile Object periodicResult;
 
@@ -57,6 +58,10 @@ final class SystemLocationHook {
             }
           });
       String manager = "com.android.server.location.provider.LocationProviderManager";
+      // Do not install any location path unless the existing emergency exclusion is available.
+      // Keep the status channel alive so the controller can explain the incompatibility.
+      safetyReady = EmergencyCheck.available(Build.VERSION.SDK_INT, loader, manager);
+      if (!safetyReady) return;
       for (String name :
           new String[] {"$LocationRegistration", "$GetCurrentLocationListenerRegistration"}) {
         hook(
@@ -234,19 +239,28 @@ final class SystemLocationHook {
             try {
               Bundle report = new Bundle();
               report.putString("module_version", dev.nirlvy.locationlab.BuildConfig.VERSION_NAME);
+              report.putBoolean("system_safe", safetyReady);
+              report.putBoolean("system_fault", !error.isEmpty());
               report.putInt("system_routes", routes);
-              report.putBoolean("system_periodic", resultType != null);
+              report.putBoolean("system_periodic", safetyReady && resultType != null);
+              // A receipt denotes system acceptance only. No client identity or location is sent.
+              report.putLong("periodic_session", reportedSession);
+              report.putLong("periodic_applied", reportedPoint);
+              report.putBoolean("point_accepted", accepted > 0);
               if (debug) {
                 report.putInt("system_replacements", replacements.getAndSet(0));
                 report.putString("system_error", error);
-                report.putLong("periodic_session", reportedSession);
-                report.putLong("periodic_applied", reportedPoint);
                 report.putInt("periodic_count", accepted);
               }
               accepted = 0;
               Bundle result =
                   context.getContentResolver().call(SessionProvider.URI, "read", null, report);
               debug = result != null && result.getBoolean("debug");
+              if (!safetyReady || !error.isEmpty()) {
+                state = OFF;
+                if (result != null && result.getBoolean("reset_fault")) error = "";
+                return;
+              }
               try {
                 state = snapshot(service, result);
               } catch (Throwable unavailable) {
@@ -273,8 +287,9 @@ final class SystemLocationHook {
             } catch (Throwable e) {
               debug = false;
               state = OFF;
+            } finally {
+              worker.postAtTime(this, Math.max(next, SystemClock.uptimeMillis() + 50));
             }
-            worker.postAtTime(this, Math.max(next, SystemClock.uptimeMillis() + 50));
           }
         });
   }

@@ -8,6 +8,34 @@ public class RootAvailabilityTest {
   private final RootAvailability modules = new RootAvailability("2");
 
   @Test
+  public void failedSystemChecksOverrideLiveClaimsUntilRecheckedOrExpired() {
+    for (var reason :
+        new RootAvailability.State[] {
+          RootAvailability.State.CHECK_REQUIRED,
+          RootAvailability.State.UNSUPPORTED,
+          RootAvailability.State.SYSTEM_ERROR
+        }) {
+      var live = new RootAvailability("2");
+      live.system(100, "2", 3, true);
+      live.rejectSystem(200, "2", reason);
+      live.application(210, "2", true);
+      var refused = live.snapshot(210);
+      assertEquals(reason, refused.state());
+      assertFalse(refused.allows(LocationMode.ROOT));
+      assertTrue(refused.allows(LocationMode.MOCK));
+      assertFalse(refused.periodic());
+      assertEquals(0, refused.routes());
+      assertEquals(reason, live.state(4200));
+      assertEquals(RootAvailability.State.APP, live.state(4201));
+      live.rejectSystem(4500, "1", reason);
+      assertEquals(RootAvailability.State.VERSION_MISMATCH, live.state(4500));
+      live.system(4600, "2", 2, false);
+      assertEquals(RootAvailability.State.SYSTEM, live.state(4600));
+      assertFalse(live.periodic(4600));
+    }
+  }
+
+  @Test
   public void neverUsesSavedModeOrApplicationClaimsAlone() {
     modules.application(100, "2", false);
     assertFalse(modules.allows(LocationMode.preference("root"), 100));

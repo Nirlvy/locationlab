@@ -86,22 +86,25 @@ final class ModeDialog {
       row.setAlpha(available && (!locked || current == entry.getKey()) ? 1f : .45f);
     }
     var context = dialog.getContext();
-    String message =
-        scope.restricted()
-            ? context.getString(
-                R.string.root_scope_summary,
-                scope.pkg(),
-                context.getString(
-                    state == RootAvailability.State.SYSTEM
-                        ? R.string.root_system_connected
-                        : R.string.root_system_required))
-            : switch (state) {
-              case SYSTEM -> "系统框架已连接。使用系统定位的应用通常无需逐个勾选。应用内 SDK 适配仍需勾选目标应用并重开。";
-              case APP -> "仅应用模块已连接。纯 Root 仅覆盖已接入的应用。";
-              default ->
-                  SessionStore.moduleIssue(state)
-                      + "。\n如已安装 LSPosed / Vector，请启用定点、勾选系统框架并重启。普通设备请选择无 Root 模式。";
-            };
+    String message;
+    if (!state.ready()) {
+      message = SessionStore.moduleIssue(state) + "。可手动选择无 Root 模式。";
+      if (scope.restricted()) message += "\n已保留测试范围 " + scope.pkg();
+    } else if (scope.restricted()) {
+      message =
+          context.getString(
+              R.string.root_scope_summary,
+              scope.pkg(),
+              context.getString(
+                  state == RootAvailability.State.SYSTEM
+                      ? R.string.root_system_connected
+                      : R.string.root_system_required));
+    } else if (state == RootAvailability.State.SYSTEM) {
+      message = "系统框架已连接。系统受理后，请在自有接收端核对新读数。";
+    } else {
+      message = "仅同签名、精确位置已授权且主动参与的调试应用可直接接入。";
+    }
+    if (state.ready()) message += "\nRoot 仍需开启系统定位并允许定点使用精确位置。";
     reason.setText(locked ? context.getString(R.string.mode_wait_for_cleanup, message) : message);
   }
 

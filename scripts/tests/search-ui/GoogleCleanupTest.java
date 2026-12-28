@@ -86,9 +86,72 @@ public class GoogleCleanupTest {
     assertEquals(0, driver.checks);
     google.start();
     google.push(point);
+    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(16));
+    assertTrue(google.runningWarning().isEmpty());
+    assertTrue(google.status().contains("服务不可用"));
     google.stop();
     assertEquals(1, driver.checks);
     assertTrue(driver.calls.isEmpty());
+    assertFalse(google.needsCleanup());
+    assertFalse(google.cleanupInProgress());
+  }
+
+  @Test
+  public void slowOperationsWarnIndependentlyAndRecoverWithoutRetries() {
+    var clock = shadowOf(Looper.getMainLooper());
+    google.start();
+    google.push(point);
+    clock.idleFor(Duration.ofMillis(14_999));
+    assertTrue(google.runningWarning().isEmpty());
+    clock.idleFor(Duration.ofMillis(1));
+    assertTrue(google.runningWarning().contains("启用尚未确认"));
+    assertEquals(google.runningWarning(), google.status());
+    google.push(point);
+    assertTrue(google.needsCleanup());
+    assertEquals(List.of("enable"), driver.calls);
+
+    driver.finish(null);
+    assertEquals(List.of("enable", "write"), driver.calls);
+    clock.idleFor(Duration.ofMillis(14_999));
+    assertTrue(google.runningWarning().isEmpty());
+    clock.idleFor(Duration.ofMillis(1));
+    assertTrue(google.runningWarning().contains("写入尚未确认"));
+    assertEquals(google.runningWarning(), google.status());
+    google.push(point);
+    assertTrue(google.needsCleanup());
+    driver.finish(null);
+    clock.idleFor(Duration.ofSeconds(16));
+    assertTrue(google.runningWarning().isEmpty());
+    assertTrue(google.status().contains("已接收 1 次"));
+    assertEquals(List.of("enable", "write"), driver.calls);
+    google.stop();
+    driver.finish(null);
+    assertFalse(google.needsCleanup());
+  }
+
+  @Test
+  public void cancelDuringSlowWriteKeepsCleanupPendingUntilDisableCompletes() {
+    google.start();
+    driver.finish(null);
+    google.push(point);
+    driver.finish(null);
+    google.push(point);
+    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(16));
+    assertTrue(google.status().contains("写入尚未确认"));
+    google.cancelWrites();
+    assertTrue(google.runningWarning().isEmpty());
+    assertTrue(google.cleanupInProgress());
+    assertTrue(google.status().contains("清理尚未确认"));
+    google.push(point);
+    assertTrue(google.needsCleanup());
+    assertEquals(List.of("enable", "write", "write"), driver.calls);
+    driver.finish(null);
+    google.stop();
+    assertTrue(google.needsCleanup());
+    assertTrue(google.cleanupInProgress());
+    assertTrue(google.runningWarning().isEmpty());
+    assertEquals(List.of("enable", "write", "write", "disable"), driver.calls);
+    driver.finish(null);
     assertFalse(google.needsCleanup());
     assertFalse(google.cleanupInProgress());
   }
@@ -208,12 +271,7 @@ public class GoogleCleanupTest {
       var service = ctrl.get();
       shadowOf(service.getSystemService(LocationManager.class)).setLocationEnabled(true);
       SessionStore.modules.system(SystemClock.elapsedRealtime(), BuildConfig.VERSION_NAME, 1, true);
-      Intent command =
-          new Intent(service, LocationSessionService.class)
-              .setAction(LocationSessionService.APPLY)
-              .putExtra("mode", mode.id)
-              .putExtra("lat", point.latitude())
-              .putExtra("lon", point.longitude());
+      Intent command = LocationSessionService.applyIntent(service, point, mode);
       service.onStartCommand(command, 0, 1);
       assertEquals(expected, SessionStore.running());
       assertEquals(expected, SessionStore.active(service));

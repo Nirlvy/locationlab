@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.os.SystemClock;
 import dev.nirlvy.locationlab.access.DebugOptions;
 import dev.nirlvy.locationlab.core.Coordinate;
+import dev.nirlvy.locationlab.core.Lease;
 import dev.nirlvy.locationlab.core.LocationMode;
 import dev.nirlvy.locationlab.core.ModuleClients;
 import dev.nirlvy.locationlab.core.RootAvailability;
@@ -15,6 +16,11 @@ public final class SessionStore {
   private static final SessionLatch latch = new SessionLatch();
   private static volatile long beat, longestGap;
   private static volatile boolean periodicSeen;
+  private static final long SESSION_TTL_MS = 3500;
+  // Access to the last issued lease is serialized with reads and stops by SessionProvider.
+  private static long lastIssuedBeat;
+  private static volatile boolean currentPointAccepted;
+  private static volatile Coordinate sessionPoint;
   private static long lastRootApply, lastSession;
 
   // Main-thread state is shared only by the local service and its UI.
@@ -47,6 +53,9 @@ public final class SessionStore {
   static String moduleIssue(RootAvailability.State state) {
     return switch (state) {
       case VERSION_MISMATCH -> "系统模块版本不同，请重启手机加载新版";
+      case CHECK_REQUIRED -> "系统模块缺少兼容检查，请重启手机加载新版";
+      case UNSUPPORTED -> "系统定位接口不兼容，无法确认紧急定位保护";
+      case SYSTEM_ERROR -> "系统定位接口异常，本次测试已中止";
       case NO_ROUTES -> "系统模块已连接，但没有可用的定位接口";
       case UNAVAILABLE -> "未检测到可用的 Root 模块";
       default -> "";
@@ -59,9 +68,22 @@ public final class SessionStore {
     boolean retired = "root_compat".equals(config.getString("mode", ""));
     if (retired) config.edit().putString("mode", LocationMode.MOCK.id).apply();
     var session = prefs(context);
+    if (!running() && session.getBoolean("active", false)) stop(context, "上次定位会话已中断，请确认清理状态");
     if ("root_compat".equals(session.getString("mode", ""))) session.edit().remove("mode").apply();
-    if (session.contains("last_delivery_check"))
-      session.edit().remove("last_delivery_check").apply();
+    var migration = session.edit();
+    for (String key :
+        new String[] {
+          "last_delivery_check",
+          "lat",
+          "lon",
+          "sdk_lat",
+          "sdk_lon",
+          "sdk_last_package",
+          "sdk_delivered_at"
+        }) {
+      if (session.contains(key)) migration.remove(key);
+    }
+    migration.apply();
     var probe = context.getSharedPreferences("probe", Context.MODE_PRIVATE);
     if (probe.contains("summary")) probe.edit().remove("summary").apply();
     return retired;
@@ -84,7 +106,9 @@ public final class SessionStore {
 
   public static boolean active(Context c) {
     SharedPreferences p = prefs(c);
-    return latch.alive(p.getBoolean("active", false), beat, SystemClock.elapsedRealtime(), 3500);
+    return sessionPoint != null
+        && latch.alive(
+            p.getBoolean("active", false), beat, SystemClock.elapsedRealtime(), SESSION_TTL_MS);
   }
 
   static boolean running() {
@@ -92,8 +116,31 @@ public final class SessionStore {
   }
 
   static boolean needsCleanup(Context context) {
-    return !prefs(context).getStringSet("owned", java.util.Set.of()).isEmpty()
+    return rootWaitMillis(context) > 0
+        || !prefs(context).getStringSet("owned", java.util.Set.of()).isEmpty()
         || GoogleMockController.get(context).needsCleanup();
+  }
+
+  static void issuedRootPoint(long issuedBeat, boolean accepted) {
+    lastIssuedBeat = issuedBeat;
+    if (accepted) currentPointAccepted = true;
+  }
+
+  /** The lease is valid at TTL exactly. A repeated stop must never move its deadline. */
+  static long rootWaitMillis(Context context) {
+    if (running()) return 0;
+    var p = prefs(context);
+    long last = p.getLong("root_release_beat", 0);
+    if (last == 0) return 0;
+    long now = SystemClock.elapsedRealtime();
+    if (Lease.alive(true, last, now, SESSION_TTL_MS)) return SESSION_TTL_MS + 1 - (now - last);
+    // Elapsed time starts again on boot. An invalid old deadline must never become valid later.
+    p.edit().remove("root_release_beat").apply();
+    return 0;
+  }
+
+  static String rootReceipt() {
+    return currentPointAccepted ? "系统已受理，接收端待核对" : "系统已连接，等待当前点受理";
   }
 
   static RootAvailability.Snapshot currentConnection() {
@@ -133,10 +180,10 @@ public final class SessionStore {
   }
 
   public static Coordinate point(Context c) {
-    SharedPreferences p = prefs(c);
-    return new Coordinate(
-        Double.longBitsToDouble(p.getLong("lat", Double.doubleToLongBits(31.237))),
-        Double.longBitsToDouble(p.getLong("lon", Double.doubleToLongBits(121.487))));
+    Coordinate point = sessionPoint;
+    if (point == null || !prefs(c).getBoolean("active", false))
+      throw new IllegalStateException("没有运行中的定位会话");
+    return point;
   }
 
   public static void update(Context c, Coordinate point, LocationMode mode, boolean isolate) {
@@ -151,7 +198,10 @@ public final class SessionStore {
         lastRootApply = applied;
       }
       var edit = prefs(c).edit();
+      currentPointAccepted = false;
       if (!running()) {
+        lastIssuedBeat = 0;
+        edit.remove("root_release_beat");
         audience = mode == LocationMode.ROOT ? RootTestScope.selected(c) : RootTestScope.ALL;
         longestGap = 0;
         periodicSeen = mode == LocationMode.ROOT && currentConnection().periodic();
@@ -160,10 +210,13 @@ public final class SessionStore {
         lastSession = Math.max(applied, lastSession + 1);
         edit.putLong("started", lastSession);
       } else if (mode == LocationMode.ROOT && rootUpdates != null) {
-        rootUpdates.pointChanged(now);
+        rootUpdates.pointChangedNanos(SystemClock.elapsedRealtimeNanos());
       }
-      edit.putLong("lat", Double.doubleToLongBits(point.latitude()))
-          .putLong("lon", Double.doubleToLongBits(point.longitude()))
+      // The activity, service and provider share this process. Only a separate map selection
+      // or bookmark belongs on disk; a killed service must never restore an output coordinate.
+      sessionPoint = point;
+      edit.remove("lat")
+          .remove("lon")
           .putString("mode", mode.id)
           .putLong("applied", applied)
           .remove("periodic_point_count")
@@ -180,13 +233,24 @@ public final class SessionStore {
 
   public static void stop(Context c, String error) {
     synchronized (SessionProvider.class) {
+      var p = prefs(c);
+      var edit = p.edit();
+      if (p.getBoolean("active", false)
+          && LocationMode.from(p.getString("mode", "")) == LocationMode.ROOT) {
+        // If this process died with a live session, bound recovery by one lease from restart.
+        long issued = running() ? lastIssuedBeat : SystemClock.elapsedRealtime();
+        if (issued > 0) edit.putLong("root_release_beat", issued);
+      }
+      lastIssuedBeat = 0;
+      currentPointAccepted = false;
       latch.stop();
+      sessionPoint = null;
       audience = RootTestScope.ALL;
       clients = new ModuleClients();
       periodicSeen = false;
       beat = 0;
-      prefs(c)
-          .edit()
+      edit.remove("lat")
+          .remove("lon")
           .putBoolean("active", false)
           .remove("hook_isolated_clients")
           .remove("beat")

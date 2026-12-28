@@ -1,6 +1,7 @@
 <resources>
-    <string name="root_scope_summary">Root 仅用于 %1$s。%2$s停止定位后可在设置中更改测试范围。无 Root 仍为系统模拟。</string>
-    <string name="root_system_connected">系统模块已连接。</string>
+    <string name="root_scope_summary">Root 仅用于 %1$s。%2$s停止定位并完成清理后可在设置中更改范围。无 Root 仍为系统模拟。</string>
+    <string name="root_system_connected">系统接口已连接，请在接收端核对。</string>
     <string name="root_system_required">请先连接系统模块。</string>
     <string name="mode_wait_for_cleanup">停止定位并完成清理后可切换模式。\n%1$s</string>
+    <string name="root_wait_seconds">等待 %1$d 秒</string>
 </resources>

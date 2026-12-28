@@ -34,7 +34,8 @@ public record RootTestScope(String pkg, int uid, long installed) {
   }
 
   void save(Context context) {
-    if (SessionStore.running()) throw new IllegalStateException("请停止定位后再更改测试范围");
+    if (SessionStore.running() || SessionStore.rootWaitMillis(context) > 0)
+      throw new IllegalStateException("请等待定位会话结束后再更改测试范围");
     var edit = context.getSharedPreferences("config", Context.MODE_PRIVATE).edit();
     if (restricted()) {
       edit.putString("test_package", pkg)
@@ -44,6 +45,24 @@ public record RootTestScope(String pkg, int uid, long installed) {
       edit.remove("test_package").remove("test_uid").remove("test_install");
     }
     edit.apply();
+  }
+
+  /** Direct IPC carries precise coordinates. Android location delivery uses a separate path. */
+  static boolean trustedReader(Context context, int uid, String pkg) {
+    try {
+      var pm = context.getPackageManager();
+      if (pkg == null
+          || pm.checkSignatures(context.getPackageName(), pkg) != PackageManager.SIGNATURE_MATCH
+          || pm.checkPermission(Manifest.permission.ACCESS_FINE_LOCATION, pkg)
+              != PackageManager.PERMISSION_GRANTED) return false;
+      for (RootTestScope candidate : participants(context, pkg)) {
+        if (candidate.uid == uid && candidate.pkg.equals(pkg)) return true;
+      }
+    } catch (RuntimeException unavailable) {
+      // No identity or permission evidence, no access.
+      return false;
+    }
+    return false;
   }
 
   // Query only apps that explicitly opt in. Never offer arbitrary installed apps or a text field.

@@ -26,22 +26,22 @@ final class RootLocationRequests {
     this.stats = stats;
   }
 
-  void update(boolean connected, long now) {
+  void update(boolean connected) {
     if (connected == requesting) return;
     if (!connected) {
       stop();
       return;
     }
     requesting = true;
-    stats.begin(now);
+    stats.beginNanos(SystemClock.elapsedRealtimeNanos());
     for (String name : LocationSources.system(manager)) {
       LocationListener listener =
           new LocationListener() {
             @Override
             public void onLocationChanged(Location fix) {
               if (subscriptions.contains(this)) {
-                stats.received(
-                    name, fix.getElapsedRealtimeNanos() / 1_000_000, SystemClock.elapsedRealtime());
+                stats.receivedNanos(
+                    name, fix.getElapsedRealtimeNanos(), SystemClock.elapsedRealtimeNanos());
               }
             }
 
