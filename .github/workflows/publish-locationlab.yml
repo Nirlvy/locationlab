@@ -41,17 +41,29 @@ jobs:
           fi
       - name: 验证并构建单个 APK
         run: |
+          set -euo pipefail
           python3 -m unittest scripts.tests.test_release_metadata scripts.tests.test_verify_apk scripts.tests.test_compare_location
           pwsh -NoProfile -File scripts/tests/mock-location.test.ps1
-          ./gradlew --no-daemon -PunsignedRelease=true \
+          ./gradlew --no-daemon -PunsignedRelease=true -PuseGoogleCentralMirror=true \
             :core:test :app:testDebugUnitTest :app:assembleRelease \
             :app:lintRelease :probe:lintRelease :access:lintRelease
-          ./gradlew --no-daemon --max-workers=2 -PunsignedRelease=true \
-            -I scripts/tests/search-ui.gradle :app:testDebugUnitTest \
-            --tests '*SearchScreenTest' --tests '*LocationAccessTest' \
-            --tests '*GoogleCleanupTest' --tests '*ProviderRecoveryTest' \
-            --tests '*RootTestScopeTest' --tests '*SessionHomeTest' \
-            --tests '*SessionStatusTest'
+          mkdir -p "$HOME/.gradle/robolectric-m2"
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon --max-workers=2 \
+              -PunsignedRelease=true \
+              -PuseGoogleCentralMirror=true \
+              -ProbolectricRepoUrl=https://maven-central.storage-download.googleapis.com/maven2 \
+              -ProbolectricM2Dir="$HOME/.gradle/robolectric-m2" \
+              -I scripts/tests/search-ui.gradle :app:testDebugUnitTest \
+              --tests '*SearchScreenTest' --tests '*LocationAccessTest' \
+              --tests '*GoogleCleanupTest' --tests '*ProviderRecoveryTest' \
+              --tests '*RootTestScopeTest' --tests '*SessionHomeTest' \
+              --tests '*SessionStatusTest'; then
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then exit 1; fi
+            sleep $((attempt * 10))
+          done
       - name: 读取 APK 版本
         id: versions
         run: |

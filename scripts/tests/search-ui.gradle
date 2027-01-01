@@ -1,17 +1,33 @@
 // Optional Android UI tests. This init script is never applied to a regular APK build.
 gradle.beforeProject { p ->
-    if(p.path==':app') {
+    if (p.path == ':app') {
         p.plugins.withId('com.android.application') {
-            p.android.testOptions.unitTests.includeAndroidResources=true
+            p.android.testOptions.unitTests.includeAndroidResources = true
             p.android.sourceSets.test.java.srcDir(p.rootProject.file('scripts/tests/search-ui'))
-            p.dependencies.add('testImplementation','org.robolectric:robolectric:4.16.1')
+            p.dependencies.add('testImplementation', 'org.robolectric:robolectric:4.16.1')
+            def repoUrl = p.findProperty('robolectricRepoUrl') ?: 'https://repo.maven.apache.org/maven2'
+            def m2DirProp = p.findProperty('robolectricM2Dir')
+            def m2Dir = m2DirProp ? new File(m2DirProp.toString()) : p.rootProject.file('.tools/search-ui-m2')
+            def homeDir = m2Dir.parentFile ?: p.rootProject.file('.tools')
             p.tasks.withType(Test).configureEach { t ->
-                t.systemProperty 'robolectric.dependency.repo.url','https://repo.maven.apache.org/maven2'
-                t.systemProperty 'user.home',p.rootProject.file('.tools').absolutePath
-                t.systemProperty 'maven.repo.local',p.rootProject.file('.tools/search-ui-m2').absolutePath
-                t.systemProperty 'publicSearchSample',p.findProperty('publicSearchSample') ?: 'false'
-                t.maxHeapSize="1800m"
-                t.jvmArgs '--add-opens=java.base/java.lang=ALL-UNNAMED','--add-opens=java.base/java.util=ALL-UNNAMED','--add-opens=java.base/java.io=ALL-UNNAMED','--add-opens=java.base/java.net=ALL-UNNAMED','--add-opens=java.base/java.security=ALL-UNNAMED','--add-opens=java.base/java.text=ALL-UNNAMED','--add-opens=java.base/jdk.internal.access=ALL-UNNAMED','--add-opens=java.desktop/java.awt.font=ALL-UNNAMED','--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED'
+                t.doFirst {
+                    homeDir.mkdirs()
+                    m2Dir.mkdirs()
+                }
+                t.systemProperty 'robolectric.dependency.repo.url', repoUrl.toString()
+                t.systemProperty 'user.home', homeDir.absolutePath
+                t.systemProperty 'maven.repo.local', m2Dir.absolutePath
+                t.systemProperty 'publicSearchSample', p.findProperty('publicSearchSample') ?: 'false'
+                t.maxHeapSize = '1800m'
+                t.jvmArgs '--add-opens=java.base/java.lang=ALL-UNNAMED',
+                        '--add-opens=java.base/java.util=ALL-UNNAMED',
+                        '--add-opens=java.base/java.io=ALL-UNNAMED',
+                        '--add-opens=java.base/java.net=ALL-UNNAMED',
+                        '--add-opens=java.base/java.security=ALL-UNNAMED',
+                        '--add-opens=java.base/java.text=ALL-UNNAMED',
+                        '--add-opens=java.base/jdk.internal.access=ALL-UNNAMED',
+                        '--add-opens=java.desktop/java.awt.font=ALL-UNNAMED',
+                        '--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED'
             }
         }
     }
