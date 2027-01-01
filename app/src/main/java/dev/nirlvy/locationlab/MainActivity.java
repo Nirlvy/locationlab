@@ -929,10 +929,10 @@ public final class MainActivity extends Activity {
         + (p.getString("sdk_error", "").isBlank()
             ? ""
             : "\nSDK 适配异常：" + p.getString("sdk_error", ""))
-        + "\n高德地图来源限制："
-        + (p.getStringSet("hook_isolated_clients", Set.of()).contains("com.autonavi.minimap")
-            ? "已连接"
-            : "未连接")
+        + "\n来源隔离（高德 / 钉钉）："
+        + (p.getStringSet("hook_isolated_clients", Set.of()).isEmpty()
+            ? "未连接"
+            : String.join(" · ", p.getStringSet("hook_isolated_clients", Set.of())))
         + " · 已接入接口 "
         + p.getInt("hook_source_routes", 0)
         + "\n网络定位来源限制："
@@ -954,6 +954,12 @@ public final class MainActivity extends Activity {
     hold.setOnCheckedChangeListener(
         (v, value) -> config().edit().putBoolean(ScreenOffGuard.OPTION, value).apply());
     content.addView(settingNote("仅在定位运行时生效，可能增加耗电。停止定位后可更改。"));
+    CheckBox isolate = setting(content, "来源隔离（高德 / 钉钉）", config().getBoolean("source_isolation", false));
+    isolate.setEnabled(!SessionStore.running());
+    isolate.setOnCheckedChangeListener(
+        (v, value) -> config().edit().putBoolean("source_isolation", value).apply());
+    content.addView(
+        settingNote("勾选目标应用并在 LSPosed 启用后生效：会话期间置空基站、Wi-Fi 扫描与 NMEA。可能影响依赖 Wi-Fi 的场景，停止后可更改。"));
     Button scope = button("Root 测试范围");
     scopeSetting = scope;
     dialog.setOnDismissListener(
@@ -975,6 +981,7 @@ public final class MainActivity extends Activity {
           SessionProvider.setDebug(this, enabled);
           tools.setVisibility(enabled ? View.VISIBLE : View.GONE);
           hold.setEnabled(!SessionStore.running());
+          isolate.setEnabled(!SessionStore.running());
           renderStatus();
         });
     Button probe = button("内置诊断与运行日志");

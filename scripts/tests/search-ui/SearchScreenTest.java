@@ -350,6 +350,67 @@ public class SearchScreenTest {
   }
 
   @Test
+  public void okhttpCallTimeoutInternalCancelStillCompletesActiveBatchWhileUserCancelDropsIt() {
+    var client = new PlaceSearchClient(RuntimeEnvironment.getApplication());
+    var events = new java.util.ArrayList<String>();
+    var batch =
+        new PlaceSearchClient.Batch(
+            java.util.EnumSet.of(PlaceSearchClient.Source.PHOTON),
+            (places, warning, complete) -> events.add(complete + ":" + warning));
+    org.robolectric.util.ReflectionHelpers.setField(client, "active", batch);
+    okhttp3.Call canceledCall =
+        okhttp3.OkHttpClient.class.isAssignableFrom(okhttp3.OkHttpClient.class)
+            ? new okhttp3.OkHttpClient()
+                .newCall(
+                    new okhttp3.Request.Builder().url("https://example.invalid/").build())
+            : null;
+    canceledCall.cancel();
+    assertTrue(canceledCall.isCanceled());
+    var cb =
+        client.callbackFor(
+            batch,
+            PlaceSearchClient.Source.PHOTON,
+            "Photon",
+            false,
+            (places, error) ->
+                org.robolectric.util.ReflectionHelpers.callInstanceMethod(
+                    client,
+                    "deliver",
+                    org.robolectric.util.ReflectionHelpers.ClassParameter.from(
+                        PlaceSearchClient.Batch.class, batch),
+                    org.robolectric.util.ReflectionHelpers.ClassParameter.from(
+                        PlaceSearchClient.Source.class, PlaceSearchClient.Source.PHOTON),
+                    org.robolectric.util.ReflectionHelpers.ClassParameter.from(
+                        java.util.List.class, places),
+                    org.robolectric.util.ReflectionHelpers.ClassParameter.from(
+                        String.class, error)));
+    cb.onFailure(canceledCall, new java.io.IOException("timeout"));
+    shadowOf(android.os.Looper.getMainLooper()).idle();
+    assertEquals(1, events.size());
+    assertTrue(events.get(0), events.get(0).startsWith("true:"));
+    assertTrue(events.get(0), events.get(0).contains("超时"));
+
+    // User cancellation invalidates active batch before late failure returns.
+    events.clear();
+    var second =
+        new PlaceSearchClient.Batch(
+            java.util.EnumSet.of(PlaceSearchClient.Source.PHOTON),
+            (places, warning, complete) -> events.add(complete + ":" + warning));
+    org.robolectric.util.ReflectionHelpers.setField(client, "active", second);
+    var secondCb =
+        client.callbackFor(
+            second,
+            PlaceSearchClient.Source.PHOTON,
+            "Photon",
+            false,
+            (places, error) -> events.add("delivered"));
+    client.cancel();
+    secondCb.onFailure(canceledCall, new java.io.IOException("Canceled"));
+    shadowOf(android.os.Looper.getMainLooper()).idle();
+    assertTrue(events.isEmpty());
+  }
+
+  @Test
   public void legacyFusedUsesSystemSwitchOnlyForAnExistingSource() {
     var manager =
         RuntimeEnvironment.getApplication()

@@ -66,8 +66,7 @@ public final class LocationHook implements IXposedHookLoadPackage {
   }
 
   static boolean isolationEnabled() {
-    Snapshot s = snapshot;
-    return s.signal.isolate() && s.hasPoint(SystemClock.elapsedRealtime());
+    return snapshot.signal.isIsolating(SystemClock.elapsedRealtime());
   }
 
   private static void readSession(Context app) {

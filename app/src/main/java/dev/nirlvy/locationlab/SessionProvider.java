@@ -69,9 +69,19 @@ public final class SessionProvider extends ContentProvider {
         return new Bundle();
       boolean mask =
           live && currentModule && (mode == LocationMode.MOCK || mode == LocationMode.ROOT);
+      boolean isolate =
+          GlobalScope.isolateSources(mask, p.getBoolean("source_isolation", false), callerPackage);
+      if (debug && mask) {
+        var isolatedClients =
+            new HashSet<>(p.getStringSet("hook_isolated_clients", java.util.Set.of()));
+        if (isolate) isolatedClients.add(callerPackage);
+        else isolatedClients.remove(callerPackage);
+        p.edit().putStringSet("hook_isolated_clients", isolatedClients).apply();
+      }
       Bundle signal = new Bundle();
       signal.putBoolean("mock_mask", mask);
       if (mask) signal.putLong("beat", SessionStore.beat());
+      signal.putBoolean("source_isolation", isolate);
       return signal;
     }
     var clients = SessionStore.clients;
@@ -87,9 +97,13 @@ public final class SessionProvider extends ContentProvider {
         SessionStore.modules.rejectSystem(now, version, RootAvailability.State.CHECK_REQUIRED);
       else if (!extras.getBoolean("system_safe"))
         SessionStore.modules.rejectSystem(now, version, RootAvailability.State.UNSUPPORTED);
-      else if (extras.getBoolean("system_fault"))
+      else if (extras.getBoolean("system_fault")) {
         SessionStore.modules.rejectSystem(now, version, RootAvailability.State.SYSTEM_ERROR);
-      else
+        if (debug) {
+          String faultDetail = reportText(extras, "system_error");
+          if (!faultDetail.isBlank()) p.edit().putString("system_error", faultDetail).apply();
+        }
+      } else
         SessionStore.modules.system(
             now, version, extras.getInt("system_routes", 0), extras.getBoolean("system_periodic"));
     } else if (report && caller != owner) {
@@ -197,6 +211,11 @@ public final class SessionProvider extends ContentProvider {
                 && extras.getLong("periodic_applied", -1) == p.getLong("applied", 0));
     } else if (mockMask) {
       result.putLong("beat", SessionStore.beat());
+      if (system) {
+        Coordinate point = SessionStore.point(getContext());
+        result.putDouble("lat", point.latitude());
+        result.putDouble("lon", point.longitude());
+      }
     }
     result.putString("scope", "all");
     result.putInt("owner_uid", owner);
@@ -209,7 +228,8 @@ public final class SessionProvider extends ContentProvider {
     // Resolve by Binder-validated caller identity, not a caller-provided package name.
     result.putBoolean(
         "source_isolation",
-        GlobalScope.isolateSources(active, p.getBoolean("source_isolation", false), callerPackage));
+        GlobalScope.isolateSources(
+            active || mockMask, p.getBoolean("source_isolation", false), callerPackage));
     if (diagnostic) {
       // A normal diagnostic read must never count as a module handshake / usage report.
       result.putBoolean("session_active", live);

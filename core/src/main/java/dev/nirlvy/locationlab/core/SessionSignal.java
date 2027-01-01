@@ -1,6 +1,9 @@
 package dev.nirlvy.locationlab.core;
 
-/** Parsed app-side session state separating coordinate delivery from coordinate-free mock masking. */
+/**
+ * Parsed app-side session state separating coordinate delivery from coordinate-free mock masking
+ * and source isolation.
+ */
 public record SessionSignal(Coordinate point, boolean mockMask, long beat, boolean isolate) {
   public static final long TTL_MILLIS = 3500;
   public static final SessionSignal OFF = new SessionSignal(null, false, 0, false);
@@ -23,7 +26,7 @@ public record SessionSignal(Coordinate point, boolean mockMask, long beat, boole
     }
     boolean mask = point != null || mockMask;
     if (point == null && !mask) return OFF;
-    return new SessionSignal(point, mask, beat, point != null && isolate);
+    return new SessionSignal(point, mask, beat, mask && isolate);
   }
 
   public boolean hasPoint(long now) {
@@ -32,5 +35,9 @@ public record SessionSignal(Coordinate point, boolean mockMask, long beat, boole
 
   public boolean isMasking(long now) {
     return mockMask && Lease.alive(true, beat, now, TTL_MILLIS);
+  }
+
+  public boolean isIsolating(long now) {
+    return isolate && isMasking(now);
   }
 }

@@ -41,8 +41,17 @@ jobs:
           fi
       - name: 验证并构建单个 APK
         run: |
-          python3 -m unittest scripts.tests.test_release_metadata scripts.tests.test_verify_apk
-          ./gradlew --no-daemon -PunsignedRelease=true :core:test :app:testDebugUnitTest :app:assembleRelease
+          python3 -m unittest scripts.tests.test_release_metadata scripts.tests.test_verify_apk scripts.tests.test_compare_location
+          pwsh -NoProfile -File scripts/tests/mock-location.test.ps1
+          ./gradlew --no-daemon -PunsignedRelease=true \
+            :core:test :app:testDebugUnitTest :app:assembleRelease \
+            :app:lintRelease :probe:lintRelease :access:lintRelease
+          ./gradlew --no-daemon --max-workers=2 -PunsignedRelease=true \
+            -I scripts/tests/search-ui.gradle :app:testDebugUnitTest \
+            --tests '*SearchScreenTest' --tests '*LocationAccessTest' \
+            --tests '*GoogleCleanupTest' --tests '*ProviderRecoveryTest' \
+            --tests '*RootTestScopeTest' --tests '*SessionHomeTest' \
+            --tests '*SessionStatusTest'
       - name: 读取 APK 版本
         id: versions
         run: |

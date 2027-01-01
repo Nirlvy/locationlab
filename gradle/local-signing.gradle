@@ -1,7 +1,11 @@
-// CI builds without keys, then signs on a separate runner.
-if (providers.gradleProperty('unsignedRelease').orNull != 'true') {
+// CI and local non-release tasks build without release keys; CI signs on a separate runner.
+def needsReleaseSigning =
+    providers.gradleProperty('unsignedRelease').orNull != 'true' &&
+    gradle.startParameter.taskNames.any { it ==~ /(^|.*:)(assemble|bundle|package|install)Release$/ }
+def signingProps = rootProject.file('signing/locationlab.properties')
+if (needsReleaseSigning || (providers.gradleProperty('unsignedRelease').orNull != 'true' && signingProps.exists())) {
     def signingData = new Properties()
-    rootProject.file('signing/locationlab.properties').withInputStream { signingData.load(it) }
+    signingProps.withInputStream { signingData.load(it) }
     android {
         signingConfigs {
             localRelease {

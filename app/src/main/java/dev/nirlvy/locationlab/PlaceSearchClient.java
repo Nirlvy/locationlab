@@ -326,61 +326,71 @@ final class PlaceSearchClient implements AutoCloseable {
     String label = share ? "高德分享" : source.label;
     Call call = HTTP.newCall(buildRequest(url, share));
     calls.add(call);
-    call.enqueue(
-        new okhttp3.Callback() {
-          private void send(List<PlaceResult> places, String message) {
-            handler.post(
-                () -> {
-                  if (active == owner && !call.isCanceled()) done.accept(places, message);
-                });
-          }
+    call.enqueue(callbackFor(owner, source, label, share, done));
+  }
 
-          @Override
-          public void onFailure(Call requestCall, IOException failure) {
-            if (!requestCall.isCanceled()) send(List.of(), label + "连接失败或超时");
-          }
+  okhttp3.Callback callbackFor(
+      Batch owner,
+      Source source,
+      String label,
+      boolean share,
+      BiConsumer<List<PlaceResult>, String> done) {
+    return new okhttp3.Callback() {
+      private void send(List<PlaceResult> places, String message) {
+        handler.post(
+            () -> {
+              // Only the main-thread active batch governs delivery; OkHttp's callTimeout
+              // cancels internally, so gating on !call.isCanceled() would drop timeouts.
+              if (active == owner) done.accept(places, message);
+            });
+      }
 
-          @Override
-          public void onResponse(Call requestCall, Response response) {
-            try (response) {
-              if (share && response.isRedirect()) {
-                send(List.of(MapLinks.redirect(response.header("Location"))), "");
-                return;
-              }
-              if (!response.isSuccessful()) {
-                send(
-                    List.of(),
-                    label
-                        + (response.code() == 429
-                            ? "请求过多，请稍后重试"
-                            : "暂不可用（" + response.code() + "）"));
-                return;
-              }
-              if (share) {
-                send(List.of(), "此分享链接没有返回坐标，请分享单个高德地点");
-                return;
-              }
-              if (response.body() == null) throw new IOException("Empty response");
-              String json = readBody(response.body().byteStream());
-              List<PlaceResult> places =
-                  switch (source) {
-                    case PHOTON -> PlaceResult.parsePhoton(json);
-                    case AMAP -> PlaceResult.parseAmap(json);
-                    case BAIDU -> PlaceResult.parseBaidu(json);
-                    case TENCENT -> PlaceResult.parseTencent(json);
-                    case TOWNS -> PlaceResult.parseTowns(json);
-                    default -> throw new IllegalStateException("无效搜索来源");
-                  };
-              send(places, "");
-            } catch (IllegalArgumentException invalid) {
-              send(
-                  List.of(),
-                  invalid.getMessage() == null ? label + "地点格式无效" : invalid.getMessage());
-            } catch (Exception failure) {
-              send(List.of(), label + "结果解析失败，请重试");
-            }
+      @Override
+      public void onFailure(Call requestCall, IOException failure) {
+        send(List.of(), label + "连接失败或超时");
+      }
+
+      @Override
+      public void onResponse(Call requestCall, Response response) {
+        try (response) {
+          if (share && response.isRedirect()) {
+            send(List.of(MapLinks.redirect(response.header("Location"))), "");
+            return;
           }
-        });
+          if (!response.isSuccessful()) {
+            send(
+                List.of(),
+                label
+                    + (response.code() == 429
+                        ? "请求过多，请稍后重试"
+                        : "暂不可用（" + response.code() + "）"));
+            return;
+          }
+          if (share) {
+            send(List.of(), "此分享链接没有返回坐标，请分享单个高德地点");
+            return;
+          }
+          if (response.body() == null) throw new IOException("Empty response");
+          String json = readBody(response.body().byteStream());
+          List<PlaceResult> places =
+              switch (source) {
+                case PHOTON -> PlaceResult.parsePhoton(json);
+                case AMAP -> PlaceResult.parseAmap(json);
+                case BAIDU -> PlaceResult.parseBaidu(json);
+                case TENCENT -> PlaceResult.parseTencent(json);
+                case TOWNS -> PlaceResult.parseTowns(json);
+                default -> throw new IllegalStateException("无效搜索来源");
+              };
+          send(places, "");
+        } catch (IllegalArgumentException invalid) {
+          send(
+              List.of(),
+              invalid.getMessage() == null ? label + "地点格式无效" : invalid.getMessage());
+        } catch (Exception failure) {
+          send(List.of(), label + "结果解析失败，请重试");
+        }
+      }
+    };
   }
 
   static String readBody(InputStream stream) throws IOException {

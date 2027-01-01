@@ -221,7 +221,7 @@ public final class SessionStore {
           .putLong("applied", applied)
           .remove("periodic_point_count")
           .remove("target")
-          .putBoolean("source_isolation", isolate && mode == LocationMode.ROOT)
+          .putBoolean("source_isolation", isolate)
           .putBoolean("active", true)
           .remove("beat")
           .putString("error", "")

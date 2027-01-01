@@ -158,8 +158,10 @@ public class RootTestScopeTest {
     var target = install(NAME, uid, true, true);
     int otherUid = uid + 1;
     install("test.local.other", otherUid, false, true);
+    int dingUid = uid + 2;
+    install("com.alibaba.android.rimet", dingUid, false, true);
 
-    SessionStore.update(app, new Coordinate(30, 110), LocationMode.MOCK, false);
+    SessionStore.update(app, new Coordinate(30, 110), LocationMode.MOCK, true);
     ShadowBinder.setCallingUid(otherUid);
     shadowOf(provider).setCallingPackage("test.local.other");
 
@@ -176,18 +178,31 @@ public class RootTestScopeTest {
     Bundle mockSignal = provider.call("read", null, withToken);
     assertTrue(mockSignal.getBoolean("mock_mask"));
     assertTrue(mockSignal.getLong("beat", 0) > 0);
+    assertFalse(mockSignal.getBoolean("source_isolation"));
     assertFalse(mockSignal.containsKey("lat"));
     assertFalse(mockSignal.containsKey("lon"));
+    assertFalse(mockSignal.containsKey("owner_uid"));
     assertFalse(mockSignal.containsKey("active"));
     assertFalse(mockSignal.containsKey("scope"));
     assertFalse(mockSignal.containsKey("debug"));
+
+    ShadowBinder.setCallingUid(dingUid);
+    shadowOf(provider).setCallingPackage("com.alibaba.android.rimet");
+    Bundle dingSignal = provider.call("read", null, withToken);
+    assertTrue(dingSignal.getBoolean("mock_mask"));
+    assertTrue(dingSignal.getBoolean("source_isolation"));
+    assertFalse(dingSignal.containsKey("lat"));
+    assertFalse(dingSignal.containsKey("lon"));
 
     SessionStore.stop(app, "");
     assertEquals(0, SessionStore.rootWaitMillis(app));
     Bundle stoppedSignal = provider.call("read", null, withToken);
     assertFalse(stoppedSignal.getBoolean("mock_mask"));
+    assertFalse(stoppedSignal.getBoolean("source_isolation"));
     assertFalse(stoppedSignal.containsKey("beat"));
 
+    ShadowBinder.setCallingUid(otherUid);
+    shadowOf(provider).setCallingPackage("test.local.other");
     target.save(app);
     SessionStore.update(app, new Coordinate(30, 110), LocationMode.ROOT, false);
     assertTrue(provider.call("read", null, withToken).isEmpty());

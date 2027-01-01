@@ -25,13 +25,14 @@ import java.util.function.Function;
 final class SystemLocationHook {
   private record State(
       Coordinate point,
+      boolean rootActive,
       boolean mockMask,
       long beat,
       int ownerUid,
       Set<Integer> providerUids,
       RootTestScope audience) {}
 
-  private static final State OFF = new State(null, false, 0, -1, Set.of(), null);
+  private static final State OFF = new State(null, false, false, 0, -1, Set.of(), null);
   private static volatile State state = OFF;
   private static final AtomicBoolean started = new AtomicBoolean();
   private static final AtomicInteger replacements = new AtomicInteger();
@@ -83,7 +84,7 @@ final class SystemLocationHook {
                   Object registration = p.thisObject;
                   Object owner = XposedHelpers.getObjectField(registration, "this$0");
                   if (!eligible(owner, registration, s)) return;
-                  if (s.point != null) {
+                  if (s.rootActive && s.point != null) {
                     // The original method still performs expiry, coarse-location and AppOps checks.
                     Object copy = XposedHelpers.callMethod(p.args[0], "deepCopy");
                     List<?> fixes = (List<?>) XposedHelpers.callMethod(copy, "asList");
@@ -122,7 +123,7 @@ final class SystemLocationHook {
                     || !(p.getResult() instanceof Location original)
                     || p.args.length != 3) return;
                 if (!eligible(p.thisObject, p.args[1], p.args[0], s)) return;
-                if (s.point != null) {
+                if (s.rootActive && s.point != null) {
                   Location copy = new Location(original);
                   MockFix.fill(copy, s.point);
                   // Re-apply Android's precision limit after replacing a permitted cached result.
@@ -132,13 +133,26 @@ final class SystemLocationHook {
                     p.setResult(permitted);
                     if (debug) replacements.incrementAndGet();
                   }
-                } else if (s.mockMask && LocationSources.mock(original)) {
-                  // Strip only on the recipient's copy so the provider cache and controller checks
-                  // retain the platform mock flag.
-                  Location copy = new Location(original);
-                  clearMock(copy);
-                  p.setResult(copy);
-                  if (debug) replacements.incrementAndGet();
+                } else if (s.mockMask) {
+                  // Align external cached reads with the active target while stripping platform
+                  // mock flags and preserving Android's coarse/fine permission precision.
+                  if (s.point != null) {
+                    Location copy = new Location(original);
+                    MockFix.fill(copy, s.point);
+                    clearMock(copy);
+                    Object permitted =
+                        XposedHelpers.callMethod(
+                            p.thisObject, "getPermittedLocation", copy, p.args[2]);
+                    if (permitted instanceof Location) {
+                      p.setResult(permitted);
+                      if (debug) replacements.incrementAndGet();
+                    }
+                  } else if (LocationSources.mock(original)) {
+                    Location copy = new Location(original);
+                    clearMock(copy);
+                    p.setResult(copy);
+                    if (debug) replacements.incrementAndGet();
+                  }
                 }
               } catch (Throwable failure) {
                 error = failure.getClass().getSimpleName();
@@ -189,7 +203,7 @@ final class SystemLocationHook {
   private static State live() {
     State s = state;
     long now = SystemClock.elapsedRealtime();
-    return Lease.alive(s.point != null || s.mockMask, s.beat, now, 3500) ? s : null;
+    return Lease.alive(s.rootActive || s.mockMask, s.beat, now, 3500) ? s : null;
   }
 
   private static boolean eligible(Object manager, Object registration, State s) {
@@ -230,11 +244,14 @@ final class SystemLocationHook {
       Object identity = XposedHelpers.callMethod(manager, "getProviderIdentity");
       if (identity != null) excluded.add((int) XposedHelpers.callMethod(identity, "getUid"));
     }
-    Coordinate point =
-        rootActive
-            ? new Coordinate(result.getDouble("lat", Double.NaN), result.getDouble("lon", Double.NaN))
-            : null;
-    return new State(point, mockMask, result.getLong("beat"), ownerUid, Set.copyOf(excluded), audience);
+    Coordinate point = null;
+    if (result.containsKey("lat") && result.containsKey("lon")) {
+      point =
+          new Coordinate(result.getDouble("lat", Double.NaN), result.getDouble("lon", Double.NaN));
+    }
+    if (rootActive && point == null) return OFF;
+    return new State(
+        point, rootActive, mockMask, result.getLong("beat"), ownerUid, Set.copyOf(excluded), audience);
   }
 
   // Use the normal active-registration multiplexer. acceptLocationChange still enforces
@@ -323,7 +340,7 @@ final class SystemLocationHook {
                 error = "无法核实系统定位服务 · " + unavailable.getClass().getSimpleName();
               }
               State s = live();
-              if (s != null && s.point != null && resultType != null && result.getBoolean("periodic")) {
+              if (s != null && s.rootActive && s.point != null && resultType != null && result.getBoolean("periodic")) {
                 reportedSession = result.getLong("started");
                 reportedPoint = result.getLong("applied");
                 long wallTime = System.currentTimeMillis();

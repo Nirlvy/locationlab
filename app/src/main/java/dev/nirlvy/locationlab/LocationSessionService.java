@@ -45,7 +45,12 @@ public final class LocationSessionService extends Service {
             SessionStore.prefs(context).getLong("started", 0))
         .putExtra("lat", point.latitude())
         .putExtra("lon", point.longitude())
-        .putExtra("mode", mode.id);
+        .putExtra("mode", mode.id)
+        .putExtra(
+            "source_isolation",
+            context
+                .getSharedPreferences("config", Context.MODE_PRIVATE)
+                .getBoolean("source_isolation", false));
   }
 
   static Intent stopIntent(Context context) {

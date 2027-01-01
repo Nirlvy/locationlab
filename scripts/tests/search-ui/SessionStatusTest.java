@@ -355,27 +355,38 @@ public class SessionStatusTest {
   }
 
   @Test
-  public void systemModuleReceivesMockMaskOnlyDuringActiveMockSessionWithoutCoordinates() {
-    SessionProvider.setDebug(context, false);
+  public void systemModuleReceivesMockMaskWithTargetForCacheFillAndRetainsFaultReason() {
+    SessionProvider.setDebug(context, true);
     SessionStore.update(context, new Coordinate(30, 110), LocationMode.MOCK, false);
     Bundle activeMock = report(0, 0, 0);
     assertFalse(activeMock.getBoolean("active"));
     assertTrue(activeMock.getBoolean("mock_mask"));
     assertTrue(activeMock.getLong("beat", 0) > 0);
     assertEquals(context.getApplicationInfo().uid, activeMock.getInt("owner_uid", -1));
-    assertFalse(activeMock.containsKey("lat"));
-    assertFalse(activeMock.containsKey("lon"));
+    assertEquals(30.0, activeMock.getDouble("lat", Double.NaN), 0.0001);
+    assertEquals(110.0, activeMock.getDouble("lon", Double.NaN), 0.0001);
     assertFalse(activeMock.getBoolean("periodic"));
 
     Bundle fault = new Bundle();
     fault.putString("module_version", BuildConfig.VERSION_NAME);
     fault.putBoolean("system_safe", true);
     fault.putBoolean("system_fault", true);
+    fault.putString("system_error", "NoSuchMethodError");
     assertFalse(systemReport(fault).getBoolean("mock_mask"));
+    assertEquals("NoSuchMethodError", prefs.getString("system_error", ""));
+
+    // A later heartbeat without error text must not erase the recorded fault detail.
+    fault.putString("system_error", "");
+    systemReport(fault);
+    assertEquals("NoSuchMethodError", prefs.getString("system_error", ""));
+
+    SessionProvider.setDebug(context, false);
+    assertEquals("", prefs.getString("system_error", ""));
 
     SessionStore.stop(context, "");
     assertEquals(0, SessionStore.rootWaitMillis(context));
     assertFalse(report(0, 0, 0).getBoolean("mock_mask"));
+    assertFalse(report(0, 0, 0).containsKey("lat"));
 
     SessionStore.update(context, new Coordinate(30, 110), LocationMode.ROOT, false);
     Bundle activeRoot = report(0, 0, 0);

@@ -37,6 +37,7 @@ public final class PlaceSearchActivity extends Activity {
   private PlaceSearchClient client;
   private boolean busy, searchPaused;
   private List<PlaceResult> displayed = List.of();
+  private List<PlaceResult> savedFavorites = List.of();
 
   private android.content.SharedPreferences config() {
     return getSharedPreferences("config", MODE_PRIVATE);
@@ -60,12 +61,14 @@ public final class PlaceSearchActivity extends Activity {
     ui = new UiKit(this);
     client = new PlaceSearchClient(this);
     library = new PlaceLibrary(config());
+    savedFavorites = library.favorites();
     favoriteDialog =
         new FavoriteDialog(
             this,
             ui,
             library,
             () -> {
+              savedFavorites = library.favorites();
               if (showingResults) showPlaces(displayed, heading.getText().toString(), false);
               else showLocal();
             });
@@ -436,7 +439,7 @@ public final class PlaceSearchActivity extends Activity {
     scroll.scrollTo(0, 0);
     String query = input.getText().toString().trim();
     if (favoritesOnly || !query.isEmpty()) {
-      List<PlaceResult> saved = PlaceLibrary.matching(library.favorites(), query);
+      List<PlaceResult> saved = PlaceLibrary.matching(savedFavorites, query);
       showPlaces(saved, favoritesOnly ? "我的收藏" : "匹配的收藏", true);
       clearHistory.setVisibility(View.GONE);
       description.setText(
@@ -472,7 +475,7 @@ public final class PlaceSearchActivity extends Activity {
   }
 
   private void appendRows(List<PlaceResult> places, boolean savedOnly) {
-    List<PlaceResult> saved = library.favorites();
+    List<PlaceResult> saved = savedOnly ? List.of() : savedFavorites;
     for (PlaceResult place : places) {
       LinearLayout row = new LinearLayout(this);
       row.setGravity(Gravity.CENTER_VERTICAL);
@@ -565,6 +568,12 @@ public final class PlaceSearchActivity extends Activity {
     clearHistory.setVisibility(View.GONE);
     heading.setText("搜索已暂停");
     description.setText(getString(R.string.search_resume, search.getText()));
+  }
+
+  @Override
+  protected void onResume() {
+    super.onResume();
+    savedFavorites = library.favorites();
   }
 
   @Override
