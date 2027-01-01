@@ -4,6 +4,7 @@ import android.location.Location;
 import android.os.Bundle;
 import android.os.SystemClock;
 import de.robv.android.xposed.*;
+import dev.nirlvy.locationlab.MockFix;
 import dev.nirlvy.locationlab.core.AmapCoordinates;
 import dev.nirlvy.locationlab.core.Coordinate;
 import java.lang.reflect.Method;
@@ -36,6 +37,20 @@ final class AmapSdkHook {
   static void install(ClassLoader loader) {
     try {
       Class<?> location = Class.forName(LOCATION, false, loader);
+      try {
+        routes +=
+            XposedBridge.hookAllMethods(
+                    location,
+                    "isMock",
+                    new XC_MethodHook() {
+                      @Override
+                      protected void beforeHookedMethod(MethodHookParam p) {
+                        p.setResult(false);
+                      }
+                    })
+                .size();
+      } catch (Throwable ignored) {
+      }
       Class<?> client = Class.forName("com.amap.api.location.AMapLocationClient", false, loader);
       Binding binding = new Binding(location);
       routes +=
@@ -118,7 +133,7 @@ final class AmapSdkHook {
 
   private static final class Binding {
     final Class<?> type;
-    final Method clone, errorCode, coordType, offset, address;
+    final Method clone, errorCode, coordType, offset, address, setMock;
     final List<Method> addressParts = new ArrayList<>();
 
     Binding(Class<?> type) throws ReflectiveOperationException {
@@ -128,6 +143,7 @@ final class AmapSdkHook {
       coordType = optional(type, "getCoordType");
       offset = optional(type, "isOffset");
       address = type.getMethod("setAddress", String.class);
+      setMock = optional(type, "setMock", boolean.class);
       for (String name :
           new String[] {
             "Country",
@@ -167,28 +183,27 @@ final class AmapSdkHook {
         Object copied = clone.invoke(original);
         if (copied == original || !type.isInstance(copied)) return null;
         Location location = (Location) copied;
+        MockFix.Sample sample = MockFix.Sample.next();
         // The SDK keeps latitude/longitude in its own fields. Update both its setters and
         // the base Location fields, otherwise native copies/parceling can still carry the old fix.
         Location base = new Location(location);
         base.setLatitude(fix.point().latitude());
         base.setLongitude(fix.point().longitude());
-        base.setAccuracy(5);
-        base.setSpeed(0);
-        base.setBearing(0);
-        base.setAltitude(0);
+        base.setAccuracy(sample.accuracy());
+        base.setSpeed(sample.speed());
+        base.setBearing(sample.bearing());
+        base.setAltitude(sample.altitude());
         location.set(base);
         location.setLatitude(fix.point().latitude());
         location.setLongitude(fix.point().longitude());
-        location.setAccuracy(5);
-        location.setSpeed(0);
-        location.setBearing(0);
-        location.setAltitude(0);
+        location.setAccuracy(sample.accuracy());
+        location.setSpeed(sample.speed());
+        location.setBearing(sample.bearing());
+        location.setAltitude(sample.altitude());
+        if (setMock != null) setMock.invoke(copied, false);
         for (Method setter : addressParts) setter.invoke(copied, "");
         // No reverse-geocoder key is configured. Never attach the original address to a new fix.
-        address.invoke(
-            copied,
-            String.format(
-                Locale.ROOT, "测试位置 %.6f, %.6f", fix.point().latitude(), fix.point().longitude()));
+        address.invoke(copied, AmapCoordinates.debugAddress(LocationHook.collecting(), fix.point()));
         if (LocationHook.collecting()) {
           last =
               new Delivery(

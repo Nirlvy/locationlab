@@ -14,7 +14,10 @@ import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.LocationMode;
 import dev.nirlvy.locationlab.core.RootAvailability;
 import dev.nirlvy.locationlab.core.RootUpdates;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
 
 public final class LocationSessionService extends Service {
   public static final String APPLY = "apply", STOP = "stop", RETRY = "retry";
@@ -32,6 +35,7 @@ public final class LocationSessionService extends Service {
   private ScreenOffGuard screen;
   private RootLocationRequests rootRequests;
   private long wallTime, elapsedNanos, nextProviderCheck;
+  private MockFix.Sample frameSample;
 
   static Intent applyIntent(Context context, Coordinate point, LocationMode mode) {
     return new Intent(context, LocationSessionService.class)
@@ -81,6 +85,12 @@ public final class LocationSessionService extends Service {
   private void beginFrame() {
     wallTime = System.currentTimeMillis();
     elapsedNanos = SystemClock.elapsedRealtimeNanos();
+    frameSample = MockFix.Sample.next();
+  }
+
+  static long tickIntervalMillis(LocationMode mode, Random random) {
+    long base = mode.intervalMillis();
+    return mode.usesMock ? base + random.nextInt(121) - 60 : base;
   }
 
   private void checkRestrictedScope(
@@ -103,7 +113,8 @@ public final class LocationSessionService extends Service {
             finish("");
             return;
           }
-          long next = SystemClock.uptimeMillis() + mode.intervalMillis();
+          long next =
+              SystemClock.uptimeMillis() + tickIntervalMillis(mode, ThreadLocalRandom.current());
           try {
             long now = SystemClock.elapsedRealtime();
             if (!AccessChecks.granted(
@@ -123,7 +134,7 @@ public final class LocationSessionService extends Service {
               if (retry) nextRetry = now + 1000;
               providers.push(checkProviders, retry);
               reportProviders();
-              google.push(point);
+              google.push(point, wallTime, elapsedNanos, frameSample);
             } else {
               checkRestrictedScope(SessionStore.audience, connection, now, false);
               // A periodic system module works without turning on a separate GPS request.
@@ -276,6 +287,167 @@ public final class LocationSessionService extends Service {
           .apply();
   }
 
+  record MirroredProperties(
+      boolean requiresNetwork,
+      boolean requiresSatellite,
+      boolean requiresCell,
+      boolean hasMonetaryCost,
+      boolean supportsAltitude,
+      boolean supportsSpeed,
+      boolean supportsBearing,
+      int powerUsage,
+      int accuracy) {
+    // ProviderProperties constants (POWER_USAGE_LOW=1..HIGH=3, ACCURACY_FINE=1..COARSE=2) match
+    // legacy Criteria values on API 28-30.
+    private static final int POWER_LOW = 1, POWER_HIGH = 3, ACC_FINE = 1, ACC_COARSE = 2;
+    static final MirroredProperties FALLBACK =
+        new MirroredProperties(false, false, false, false, true, true, true, POWER_LOW, ACC_FINE);
+
+    static MirroredProperties validated(
+        boolean requiresNetwork,
+        boolean requiresSatellite,
+        boolean requiresCell,
+        boolean hasMonetaryCost,
+        boolean supportsAltitude,
+        boolean supportsSpeed,
+        boolean supportsBearing,
+        int powerUsage,
+        int accuracy) {
+      int power = powerUsage >= POWER_LOW && powerUsage <= POWER_HIGH ? powerUsage : POWER_LOW;
+      int acc = accuracy >= ACC_FINE && accuracy <= ACC_COARSE ? accuracy : ACC_FINE;
+      return new MirroredProperties(
+          requiresNetwork,
+          requiresSatellite,
+          requiresCell,
+          hasMonetaryCost,
+          supportsAltitude,
+          supportsSpeed,
+          supportsBearing,
+          power,
+          acc);
+    }
+
+    ProviderProperties toPlatform() {
+      if (Build.VERSION.SDK_INT < 31) return null;
+      return new ProviderProperties.Builder()
+          .setHasNetworkRequirement(requiresNetwork)
+          .setHasSatelliteRequirement(requiresSatellite)
+          .setHasCellRequirement(requiresCell)
+          .setHasMonetaryCost(hasMonetaryCost)
+          .setHasAltitudeSupport(supportsAltitude)
+          .setHasSpeedSupport(supportsSpeed)
+          .setHasBearingSupport(supportsBearing)
+          .setPowerUsage(powerUsage)
+          .setAccuracy(accuracy)
+          .build();
+    }
+  }
+
+  static MirroredProperties readReflectedProperties(Object provider) {
+    if (provider == null) return null;
+    try {
+      Method getter = provider.getClass().getMethod("getProperties");
+      Object raw = getter.invoke(provider);
+      MirroredProperties fromRaw = extractProperties(raw);
+      if (fromRaw != null) return fromRaw;
+    } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+    }
+    if (provider instanceof LocationProvider lp) {
+      try {
+        return MirroredProperties.validated(
+            lp.requiresNetwork(),
+            lp.requiresSatellite(),
+            lp.requiresCell(),
+            lp.hasMonetaryCost(),
+            lp.supportsAltitude(),
+            lp.supportsSpeed(),
+            lp.supportsBearing(),
+            lp.getPowerRequirement(),
+            lp.getAccuracy());
+      } catch (RuntimeException ignored) {
+      }
+    }
+    return null;
+  }
+
+  private static MirroredProperties extractProperties(Object raw) {
+    if (raw == null) return null;
+    if (Build.VERSION.SDK_INT >= 31 && raw instanceof ProviderProperties pp) {
+      return MirroredProperties.validated(
+          pp.hasNetworkRequirement(),
+          pp.hasSatelliteRequirement(),
+          pp.hasCellRequirement(),
+          pp.hasMonetaryCost(),
+          pp.hasAltitudeSupport(),
+          pp.hasSpeedSupport(),
+          pp.hasBearingSupport(),
+          pp.getPowerUsage(),
+          pp.getAccuracy());
+    }
+    try {
+      return MirroredProperties.validated(
+          readBool(raw, "hasNetworkRequirement", "mRequiresNetwork"),
+          readBool(raw, "hasSatelliteRequirement", "mRequiresSatellite"),
+          readBool(raw, "hasCellRequirement", "mRequiresCell"),
+          readBool(raw, "hasMonetaryCost", "mHasMonetaryCost"),
+          readBool(raw, "hasAltitudeSupport", "mSupportsAltitude"),
+          readBool(raw, "hasSpeedSupport", "mSupportsSpeed"),
+          readBool(raw, "hasBearingSupport", "mSupportsBearing"),
+          readInt(raw, "getPowerUsage", "mPowerRequirement"),
+          readInt(raw, "getAccuracy", "mAccuracy"));
+    } catch (ReflectiveOperationException | RuntimeException ignored) {
+      return null;
+    }
+  }
+
+  private static boolean readBool(Object target, String methodName, String fieldName)
+      throws ReflectiveOperationException {
+    try {
+      return (boolean) target.getClass().getMethod(methodName).invoke(target);
+    } catch (NoSuchMethodException missing) {
+      Field field = target.getClass().getField(fieldName);
+      return field.getBoolean(target);
+    }
+  }
+
+  private static int readInt(Object target, String methodName, String fieldName)
+      throws ReflectiveOperationException {
+    try {
+      return (int) target.getClass().getMethod(methodName).invoke(target);
+    } catch (NoSuchMethodException missing) {
+      Field field = target.getClass().getField(fieldName);
+      return field.getInt(target);
+    }
+  }
+
+  private ProviderProperties mirrorPlatformProperties(String name) {
+    if (Build.VERSION.SDK_INT >= 31) {
+      try {
+        ProviderProperties direct = manager.getProviderProperties(name);
+        if (direct != null) return direct;
+      } catch (RuntimeException ignored) {
+      }
+      try {
+        MirroredProperties reflected = readReflectedProperties(manager.getProvider(name));
+        if (reflected != null) return reflected.toPlatform();
+      } catch (RuntimeException ignored) {
+      }
+      return MirroredProperties.FALLBACK.toPlatform();
+    }
+    return null;
+  }
+
+  private MirroredProperties mirrorLegacyProperties(String name) {
+    if (Build.VERSION.SDK_INT >= 30) {
+      try {
+        MirroredProperties reflected = readReflectedProperties(manager.getProvider(name));
+        if (reflected != null) return reflected;
+      } catch (RuntimeException ignored) {
+      }
+    }
+    return MirroredProperties.FALLBACK;
+  }
+
   private final class PlatformDriver implements MockProviders.Driver {
     @Override
     public boolean allowed() {
@@ -285,35 +457,29 @@ public final class LocationSessionService extends Service {
     @Override
     public void add(String name) {
       if (Build.VERSION.SDK_INT >= 31) {
-        ProviderProperties props =
-            new ProviderProperties.Builder()
-                .setHasAltitudeSupport(true)
-                .setHasSpeedSupport(true)
-                .setHasBearingSupport(true)
-                .setPowerUsage(ProviderProperties.POWER_USAGE_LOW)
-                .setAccuracy(ProviderProperties.ACCURACY_FINE)
-                .build();
-        manager.addTestProvider(name, props);
+        manager.addTestProvider(name, mirrorPlatformProperties(name));
       } else {
+        MirroredProperties props = mirrorLegacyProperties(name);
         // SDK 37 requires the ProviderProperties constants here. Both inline to the
         // legacy values Criteria.POWER_LOW = 1 and Criteria.ACCURACY_FINE = 1.
         manager.addTestProvider(
             name,
-            false,
-            false,
-            false,
-            false,
-            true,
-            true,
-            true,
-            ProviderProperties.POWER_USAGE_LOW,
-            ProviderProperties.ACCURACY_FINE);
+            props.requiresNetwork(),
+            props.requiresSatellite(),
+            props.requiresCell(),
+            props.hasMonetaryCost(),
+            props.supportsAltitude(),
+            props.supportsSpeed(),
+            props.supportsBearing(),
+            props.powerUsage(),
+            props.accuracy());
       }
     }
 
     @Override
     public void publish(String name) {
-      manager.setTestProviderLocation(name, MockFix.create(name, point, wallTime, elapsedNanos));
+      manager.setTestProviderLocation(
+          name, MockFix.create(name, point, wallTime, elapsedNanos, frameSample));
     }
 
     @Override

@@ -12,14 +12,18 @@ public class GlobalScopeTest {
   public void embeddedMapSdksKeepRadioSourcesEvenWhenGlobalIsolationIsRequested() {
     assertFalse(GlobalScope.isolateSources(true, true, "com.example.embeddedmaps"));
     assertFalse(GlobalScope.isolateSources(true, true, "com.autonavi.minimap.other"));
+    assertFalse(GlobalScope.isolateSources(true, true, "com.alibaba.android.rimet.other"));
     assertFalse(GlobalScope.isolateSources(true, true, null));
     assertTrue(GlobalScope.isolateSources(true, true, "com.autonavi.minimap"));
+    assertTrue(GlobalScope.isolateSources(true, true, "com.alibaba.android.rimet"));
   }
 
   @Test
   public void sourceIsolationNeedsBothAnActiveSessionAndExplicitSetting() {
     assertFalse(GlobalScope.isolateSources(false, true, "com.autonavi.minimap"));
     assertFalse(GlobalScope.isolateSources(true, false, "com.autonavi.minimap"));
+    assertFalse(GlobalScope.isolateSources(false, true, "com.alibaba.android.rimet"));
+    assertFalse(GlobalScope.isolateSources(true, false, "com.alibaba.android.rimet"));
   }
 
   @Test

@@ -6,9 +6,15 @@ import java.util.Set;
 public final class GlobalScope {
   private GlobalScope() {}
 
-  /** Clearing radio inputs is compatible with the tested AMap app, not arbitrary embedded SDKs. */
+  private static final Set<String> ISOLATION_PACKAGES =
+      Set.of("com.autonavi.minimap", "com.alibaba.android.rimet");
+
+  /** Clearing radio inputs is limited to explicitly verified apps, not arbitrary embedded SDKs. */
   public static boolean isolateSources(boolean active, boolean requested, String callerPackage) {
-    return active && requested && "com.autonavi.minimap".equals(callerPackage);
+    return active
+        && requested
+        && callerPackage != null
+        && ISOLATION_PACKAGES.contains(callerPackage);
   }
 
   public static boolean application(int uid, int ownerUid, String pkg, String controller) {

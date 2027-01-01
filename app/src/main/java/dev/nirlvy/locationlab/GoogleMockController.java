@@ -22,6 +22,11 @@ final class GoogleMockController {
     Task<Void> setMode(boolean enabled);
 
     Task<Void> setLocation(Coordinate point);
+
+    default Task<Void> setLocation(
+        Coordinate point, long wallTime, long elapsedNanos, MockFix.Sample sample) {
+      return setLocation(point);
+    }
   }
 
   private static final class PlayServices implements Driver {
@@ -52,10 +57,18 @@ final class GoogleMockController {
 
     @Override
     public Task<Void> setLocation(Coordinate point) {
+      return setLocation(point, 0, 0, null);
+    }
+
+    @Override
+    public Task<Void> setLocation(
+        Coordinate point, long wallTime, long elapsedNanos, MockFix.Sample sample) {
       try {
+        long time = wallTime > 0 ? wallTime : System.currentTimeMillis();
+        long elapsed = elapsedNanos > 0 ? elapsedNanos : SystemClock.elapsedRealtimeNanos();
         return client.setMockLocation(
             MockFix.create(
-                "fused", point, System.currentTimeMillis(), SystemClock.elapsedRealtimeNanos()));
+                "fused", point, time, elapsed, sample != null ? sample : MockFix.Sample.next()));
       } catch (SecurityException revoked) {
         return Tasks.forException(revoked);
       }
@@ -70,6 +83,7 @@ final class GoogleMockController {
   private long pendingSince;
   private int accepted;
   private Coordinate latest;
+  private MockFix.Sample latestSample;
   private String status, failure = "";
 
   static GoogleMockController get(Context context) {
@@ -149,7 +163,7 @@ final class GoogleMockController {
           }
           enabled = true;
           status = "Google 融合定位已启用，等待写入";
-          if (latest != null) push(latest);
+          if (latest != null) push(latest, 0, 0, latestSample);
         });
   }
 
@@ -157,6 +171,7 @@ final class GoogleMockController {
   void cancelWrites() {
     desired = enabled = false;
     latest = null;
+    latestSample = null;
   }
 
   void stop() {
@@ -201,11 +216,16 @@ final class GoogleMockController {
   }
 
   void push(Coordinate point) {
+    push(point, 0, 0, null);
+  }
+
+  void push(Coordinate point, long wallTime, long elapsedNanos, MockFix.Sample sample) {
     if (!desired) return;
     latest = point;
+    latestSample = sample;
     if (!enabled || busy) return;
     complete(
-        () -> driver.setLocation(point),
+        () -> driver.setLocation(point, wallTime, elapsedNanos, sample),
         error -> {
           if (!error.isEmpty()) failure = "Google 写入失败 · " + error;
           if (!desired || !error.isEmpty()) stop();

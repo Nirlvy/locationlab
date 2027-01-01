@@ -88,6 +88,12 @@ public final class SessionProvider extends ContentProvider {
             && (system
                 ? SessionStore.currentConnection().state() == RootAvailability.State.SYSTEM
                 : caller != owner && SessionStore.currentConnection().allows(LocationMode.ROOT));
+    boolean mockMask =
+        live
+            && mode == LocationMode.MOCK
+            && current
+            && system
+            && SessionStore.currentConnection().state() == RootAvailability.State.SYSTEM;
     boolean collect = debug && active;
     if (collect && system) {
       int count = Math.max(0, extras.getInt("system_replacements", 0));
@@ -156,6 +162,7 @@ public final class SessionProvider extends ContentProvider {
       result.putBoolean("reset_fault", true);
     result.putBoolean("active", active);
     result.putBoolean("debug", collect);
+    if (system) result.putBoolean("mock_mask", mockMask);
     // Never return a previous session’s coordinates.
     if (active || (diagnostic && live)) {
       Coordinate point = SessionStore.point(getContext());
@@ -171,6 +178,8 @@ public final class SessionProvider extends ContentProvider {
                 && extras.getBoolean("point_accepted")
                 && extras.getLong("periodic_session", -1) == p.getLong("started", 0)
                 && extras.getLong("periodic_applied", -1) == p.getLong("applied", 0));
+    } else if (mockMask) {
+      result.putLong("beat", SessionStore.beat());
     }
     result.putString("scope", "all");
     result.putInt("owner_uid", owner);

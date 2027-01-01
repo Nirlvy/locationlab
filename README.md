@@ -8,7 +8,7 @@
 
 下载 `LocationLab-版本号.apk`。初次打开使用无 Root 模式，Debug 默认关闭。
 
-本分支的 Root 兼容检查、会话读取限制和停止清理改动尚未发布。最新开发验证见[开发验收台账](#开发验收台账)。
+本分支的去标记、样本抖动、系统侧剥标与设置屏蔽及 Root 兼容检查等改动尚未发布。最新开发验证见[开发验收台账](#开发验收台账)。
 
 **从官方 0.3.6 或 0.3.7 升级到 0.3.8** 时，请先停止定位。支持 ARM64 的设备可以直接覆盖安装，保留收藏、首页选点和设置。使用系统模块的设备升级后请重启。新版保留「无 Root」和「仅 Root 模块」。此前选择「Root 兼容」的用户升级后默认使用无 Root，点击开始定位才会运行。
 
@@ -73,8 +73,8 @@
 
 | 模式 | 系统模拟授权 | 定位方式 |
 | --- | --- | --- |
-| 无 Root | 需要 | 定点每秒向可用的系统通道写入两次位置 |
-| 仅 Root 模块 | 无需 | 兼容的系统模块每秒为有效的定位请求提供一次带模拟标记的测试位置 |
+| 无 Root | 需要 | 定点按约 500 ms（±60 ms 抖动）向可用的系统通道写入位置 |
+| 仅 Root 模块 | 无需 | 兼容的系统模块每秒为有效的定位请求提供一次保留原始标记状态的测试位置 |
 
 「仅 Root 模块」需要开启系统定位、授予定点精确位置权限，并保持前台定位服务运行。定点不会主动申请超级用户权限。选择模式、启动和运行期间都会核对模块状态。系统接口不兼容时，首页显示原因，用户可自行切换到无 Root 模式。定点不会自动切换或启动新会话。
 
@@ -161,7 +161,7 @@ Google 融合定位的启用或写入请求等待满 15 秒后，首页会提示
 
 ### 定位通道和诊断
 
-- 定点提供静止测试点。速度、方位、海拔和 GPS 附加字段使用固定样例值，不能据此判断设备实际运动、卫星数量或信号质量。测试不生成 GNSS 状态或 NMEA 观测数据。
+- 定点提供静止测试点。每轮使用共用抖动样本（精度 4–7 m、速度 0–0.03 m/s、方位 0–3°、海拔 24–36 m、GPS 卫星 7–11 颗与 cn0 30–40），不能据此判断设备实际运动、卫星数量或信号质量。测试不生成 GNSS 状态或 NMEA 观测数据。
 - 定点分别尝试 GPS、网络和系统融合测试提供者，同一轮使用相同时间戳，每 5 秒检查自身通道是否被停用。Google Play 服务可用时自动尝试 Google 融合定位。单个来源被拒绝时，检查页会提示，其他可用来源可继续输出。系统保留模拟标记。[Android 测试提供者](https://developer.android.com/reference/android/location/LocationManager#addTestProvider(java.lang.String,%20android.location.provider.ProviderProperties,%20java.util.Set%3Cjava.lang.String%3E)) · [Google 融合定位](https://developers.google.com/android/reference/com/google/android/gms/location/FusedLocationProviderClient)
 - 开启 **设置 → Debug**，打开「内置诊断与运行日志」，允许精确位置，点“读取定位”。它分别统计 GPS、网络、系统融合、被动定位和 Google FLP。被动定位只接收其他来源产生的更新。普通“读取定位”离开界面后会取消订阅。
 - 首页和内置诊断都用原始坐标核对，距离不超过 1 米、时间不早于当前点生效且年龄不超过 3.5 秒才算新鲜且吻合。内置诊断单独标明坐标吻合度、时效和模拟标记。首页计入一致的读数还必须带 Android 模拟标记。
@@ -185,6 +185,23 @@ Google 融合定位的启用或写入请求等待满 15 秒后，首页会提示
 - 在设置中关闭 Debug 会立即隐藏诊断入口并清除本地诊断汇总。普通定位不会因此停止。手动导出只写入选定文件，内容为版本、模式和汇总数据。已导出的文件由用户自行保管。
 
 ## 开发验收台账
+
+### 未发布 · 去标记、样本与节拍抖动、系统侧剥标及设置屏蔽
+
+| 范围 | 本轮处理 |
+| --- | --- |
+| 主程序内（纯无 Root 即生效） | `MockFix.fill` 移除强制 `setMock(true)`，保留原始 `Location` 标记（Root 送达路径无标记；无 Root 仍由平台打标）。新增 `MockFix.Sample`，每轮生成共享抖动帧（`accuracy` 4–7 m、`speed` 0–0.03 m/s、`bearing` 0–3°、`altitude` 24–36 m、卫星 7–11、`meanCn0` 30–40），同轮系统通道与 Google FLP 共用同一帧。`LocationSessionService` 的 500 ms 写入节拍加入 ±60 ms 抖动；`PlatformDriver.add` 在 API 30+ 优先读取/反射真实 `Provider.getProperties()` 镜像进 `addTestProvider`，读不到时回落合成属性。内部校验不受影响：`DeliveryCheck` 仅校验距离与时效，`PositionCheck` 读取自身进程缓存且所有者不剥标，「收藏当前位置」保留模拟标记过滤 |
+| 无 Root + 系统模块（LSPosed 系统框架） | `SessionProvider` 在无 Root 活跃会话期间向系统模块上报 `mock_mask`（不返回坐标，仅附租约心跳）；`SystemLocationHook` 在 `acceptLocationChange` 与 `getLastLocation` 对外部收件人副本剥除平台标记，定点自身与非应用/紧急/绕过/定位源 UID 豁免。新增 `SettingsProviderHook`（含 `SettingsMask` 策略），在系统进程内对非 root/system/shell/定点读取方屏蔽 `mock_location`、`development_settings_enabled`、`adb_enabled`（不写入代次缓存键，停止后恢复）。`GlobalScope.isolateSources` 白名单新增钉钉（`com.alibaba.android.rimet`） |
+| 应用侧 hook（目标应用勾选 LSPosed） | `LocationHook.rewrite` 移除强制打标并同步应用每轮 `Sample`；hook `Location.isFromMockProvider` / `Location.isMock` 返回 `false`；`AmapSdkHook` 在存在 `AMapLocation` 时同步 hook `AMapLocation.isMock` 返回 `false`，合成地址「测试位置 …」仅 Debug 开启时写入；会话线程 `DingDianSession` 改名为中性名称 `location-sync`（系统模块线程改名为 `location-sys-sync`） |
+
+**残余面（真机验证前记录）**。
+
+- **纯无 Root（无系统模块，无法在应用内消除）**：Android 平台模拟标记（`isMock` / `isFromMockProvider`）、系统 `mock_location` / `development_settings_enabled` / `adb_enabled` 设置、`getTestProviderEntries` 测试提供者包名暴露、`isProviderEnabled` 状态差异、传感器与 GNSS/NMEA 无伪造、Google FLP 模拟标记、已安装包列表比对。
+- **已加载系统模块 / 应用侧 hook 时仍存在的残余面**：`isProviderEnabled` 状态、传感器与 GNSS/NMEA 无伪造、LSPosed 作用域卫生（仅勾选必要目标应用与系统框架）、`XposedBridge` 日志标签。
+
+**本地验证**。108 项常规单元测试（`:core:test` 44 + `:app:testDebugUnitTest` 64）、141 项 Robolectric 回归测试（跳过 1 项可选联网地标样例）和 27 项离线授权与事件脚本检查通过。三模块 Release Lint 0 错误（主程序 2 条既有警告：`AndroidGradlePluginVersion`、`ChromeOsAbiSupport`；`:probe`、`:access` 0 警告）。未签名 Release APK（`0.3.8` / `27`）通过 `aapt2`（包名 `com.nirlvy.locationlab`、不可调试、`arm64-v8a`）与 `zipalign -c -P 16` 16 KB 对齐检查；本机未安装 Python，未运行 `verify_apk.py` 及 Python 脚本单测。未在真机加载本次改动。
+
+**待真机核对**。在无 Root + 系统框架环境下验证外部接收端回调与 `getLastKnownLocation` 标记剥除、定点「核对模拟位置」与「收藏当前位置」仍能识别自身模拟标记、以及外部应用读取 `mock_location` / `development_settings_enabled` / `adb_enabled` 返回 0 且停止后恢复。在纯 Root 与勾选目标应用环境下核对 `isMock` / `AMapLocation.isMock`、非 Debug 地址为空、线程名 `location-sync` 及钉钉源隔离表现。
 
 ### 未发布 · Root 兼容检查、会话读取与停止清理
 

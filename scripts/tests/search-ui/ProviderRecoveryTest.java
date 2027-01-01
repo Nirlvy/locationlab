@@ -400,6 +400,80 @@ public class ProviderRecoveryTest {
   }
 
   @Test
+  public void mockFixPreservesOriginalMockFlagAndSharesOneSampleFrameAcrossChannels() {
+    MockFix.Sample frame = MockFix.Sample.next();
+    Location gps = MockFix.create("gps", TARGET, 1000L, 2000L, frame);
+    Location net = MockFix.create("network", TARGET, 1000L, 2000L, frame);
+    assertFalse(dev.nirlvy.locationlab.access.LocationSources.mock(gps));
+    assertFalse(dev.nirlvy.locationlab.access.LocationSources.mock(net));
+    assertEquals(gps.getAccuracy(), net.getAccuracy(), 0f);
+    assertEquals(gps.getAltitude(), net.getAltitude(), 0d);
+    assertEquals(gps.getSpeed(), net.getSpeed(), 0f);
+    assertEquals(gps.getBearing(), net.getBearing(), 0f);
+    assertEquals(frame.satellites(), gps.getExtras().getInt("satellites"));
+    assertEquals(frame.meanCn0(), gps.getExtras().getInt("meanCn0"));
+    assertEquals(frame.maxCn0(), gps.getExtras().getInt("maxCn0"));
+    assertNull(net.getExtras());
+  }
+
+  @Test
+  @Config(sdk = 35)
+  public void mockFixPreservesExplicitMockFlagAndPlatformDriverMirrorsRealProviderProperties() {
+    Location marked = new Location("gps");
+    marked.setMock(true);
+    MockFix.fill(marked, TARGET);
+    assertTrue(marked.isMock());
+
+    Location copy = new Location(marked);
+    copy.setMock(false);
+    assertFalse(copy.isMock());
+    assertTrue(marked.isMock());
+
+    var app = RuntimeEnvironment.getApplication();
+    shadowOf(app)
+        .grantPermissions(
+            Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION);
+    shadowOf(app.getSystemService(AppOpsManager.class))
+        .setMode(
+            AppOpsManager.OPSTR_MOCK_LOCATION,
+            android.os.Process.myUid(),
+            app.getPackageName(),
+            AppOpsManager.MODE_ALLOWED);
+    var ctrl = Robolectric.buildService(LocationSessionService.class).create();
+    try {
+      var service = ctrl.get();
+      var manager = service.getSystemService(LocationManager.class);
+      var originalGps = manager.getProviderProperties("gps");
+      assertNotNull(originalGps);
+      assertNotEquals(
+          android.location.provider.ProviderProperties.POWER_USAGE_LOW,
+          originalGps.getPowerUsage());
+      MockProviders.Driver driver =
+          ReflectionHelpers.getField(
+              ReflectionHelpers.getField(service, "providers"), "driver");
+      driver.add("gps");
+      assertEquals(originalGps, manager.getProviderProperties("gps"));
+      driver.remove("gps");
+
+      shadowOf(manager).removeProvider("custom_fallback");
+      android.location.provider.ProviderProperties fallback =
+          ReflectionHelpers.callInstanceMethod(
+              service,
+              "mirrorPlatformProperties",
+              ReflectionHelpers.ClassParameter.from(String.class, "custom_fallback"));
+      assertNotNull(fallback);
+      assertEquals(
+          android.location.provider.ProviderProperties.POWER_USAGE_LOW, fallback.getPowerUsage());
+      assertEquals(
+          android.location.provider.ProviderProperties.ACCURACY_FINE, fallback.getAccuracy());
+      driver.add("custom_fallback");
+      driver.remove("custom_fallback");
+    } finally {
+      ctrl.destroy();
+    }
+  }
+
+  @Test
   public void oldDialogCannotTriggerANewSession() {
     try (var ctrl = Robolectric.buildActivity(PlaceSearchActivity.class).setup()) {
       var activity = ctrl.get();

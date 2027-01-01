@@ -7,6 +7,7 @@ import android.location.LocationManager;
 import android.os.*;
 import de.robv.android.xposed.*;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import dev.nirlvy.locationlab.MockFix;
 import dev.nirlvy.locationlab.SessionProvider;
 import dev.nirlvy.locationlab.SessionStore;
 import dev.nirlvy.locationlab.core.Coordinate;
@@ -16,9 +17,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** App-scoped Android Location callbacks and objects; optional local source isolation. */
 public final class LocationHook implements IXposedHookLoadPackage {
-  private record Snapshot(boolean active, double lat, double lon, long beat, boolean isolate) {}
+  private record Snapshot(
+      boolean active, double lat, double lon, long beat, boolean isolate, MockFix.Sample sample) {}
 
-  private static final Snapshot OFF = new Snapshot(false, 0, 0, 0, false);
+  private static final MockFix.Sample DEFAULT_SAMPLE = MockFix.Sample.next();
+  private static final Snapshot OFF = new Snapshot(false, 0, 0, 0, false, DEFAULT_SAMPLE);
   private static volatile Snapshot snapshot = OFF;
   private static volatile boolean debug;
 
@@ -73,7 +76,8 @@ public final class LocationHook implements IXposedHookLoadPackage {
                   b.getDouble("lat"),
                   b.getDouble("lon"),
                   b.getLong("beat"),
-                  b.getBoolean("source_isolation", false));
+                  b.getBoolean("source_isolation", false),
+                  MockFix.Sample.next());
     } catch (Exception e) {
       debug = false;
       AmapSdkHook.clearReport();
@@ -85,6 +89,12 @@ public final class LocationHook implements IXposedHookLoadPackage {
   public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lp) {
     if ("android".equals(lp.packageName) && "android".equals(lp.processName)) {
       SystemLocationHook.install(lp.classLoader);
+      SettingsProviderHook.installFromSystemServer(lp.classLoader);
+      return;
+    }
+    if ("com.android.providers.settings".equals(lp.packageName)
+        && "android".equals(lp.processName)) {
+      SettingsProviderHook.install(lp.classLoader);
       return;
     }
     if (lp.appInfo == null || lp.appInfo.uid < 10000) return;
@@ -114,7 +124,7 @@ public final class LocationHook implements IXposedHookLoadPackage {
             // Establish the lease before Application.onCreate starts SDKs and radio queries.
             readSession(app);
             AmapSdkHook.install(app.getClassLoader());
-            HandlerThread thread = new HandlerThread("DingDianSession");
+            HandlerThread thread = new HandlerThread("location-sync");
             thread.start();
             Handler worker = new Handler(thread.getLooper());
             worker.postDelayed(
@@ -152,14 +162,16 @@ public final class LocationHook implements IXposedHookLoadPackage {
         });
     hook("getLatitude", () -> snapshot.lat);
     hook("getLongitude", () -> snapshot.lon);
-    hook("getAccuracy", () -> 5f);
+    hook("getAccuracy", () -> snapshot.sample.accuracy());
     hook("hasAccuracy", () -> true);
-    hook("getSpeed", () -> 0f);
+    hook("getSpeed", () -> snapshot.sample.speed());
     hook("hasSpeed", () -> true);
-    hook("getBearing", () -> 0f);
+    hook("getBearing", () -> snapshot.sample.bearing());
     hook("hasBearing", () -> true);
-    hook("getAltitude", () -> 0d);
+    hook("getAltitude", () -> snapshot.sample.altitude());
     hook("hasAltitude", () -> true);
+    hookMockFlag("isFromMockProvider");
+    if (Build.VERSION.SDK_INT >= 31) hookMockFlag("isMock");
   }
 
   private static void hookDelivery(String className, String method) {
@@ -191,14 +203,14 @@ public final class LocationHook implements IXposedHookLoadPackage {
     if (!Lease.alive(s.active, s.beat, SystemClock.elapsedRealtime(), 3500)) return false;
     if (value instanceof Location location) {
       // Updating the object closes the gap left by getter-only hooks when consumers copy fields,
-      // parcel a fix, or pass it to native code. Preserve the real fix's timestamps and provider.
-      if (Build.VERSION.SDK_INT >= 31) location.setMock(true);
+      // parcel a fix, or pass it to native code. Preserve the real fix's timestamps, provider and
+      // mock flag.
       location.setLatitude(s.lat);
       location.setLongitude(s.lon);
-      location.setAccuracy(5f);
-      location.setAltitude(0);
-      location.setSpeed(0);
-      location.setBearing(0);
+      location.setAccuracy(s.sample.accuracy());
+      location.setAltitude(s.sample.altitude());
+      location.setSpeed(s.sample.speed());
+      location.setBearing(s.sample.bearing());
       if (debug) objects.incrementAndGet();
       return true;
     }
@@ -227,6 +239,22 @@ public final class LocationHook implements IXposedHookLoadPackage {
                   used.set(true);
                 p.setResult(value.get());
               }
+            }
+          });
+    } catch (Throwable e) {
+      XposedBridge.log("DingDian: unsupported Location method " + name);
+    }
+  }
+
+  private static void hookMockFlag(String name) {
+    try {
+      XposedHelpers.findAndHookMethod(
+          Location.class,
+          name,
+          new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam p) {
+              p.setResult(false);
             }
           });
     } catch (Throwable e) {

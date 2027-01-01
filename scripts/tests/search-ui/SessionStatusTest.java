@@ -355,6 +355,35 @@ public class SessionStatusTest {
   }
 
   @Test
+  public void systemModuleReceivesMockMaskOnlyDuringActiveMockSessionWithoutCoordinates() {
+    SessionProvider.setDebug(context, false);
+    SessionStore.update(context, new Coordinate(30, 110), LocationMode.MOCK, false);
+    Bundle activeMock = report(0, 0, 0);
+    assertFalse(activeMock.getBoolean("active"));
+    assertTrue(activeMock.getBoolean("mock_mask"));
+    assertTrue(activeMock.getLong("beat", 0) > 0);
+    assertEquals(context.getApplicationInfo().uid, activeMock.getInt("owner_uid", -1));
+    assertFalse(activeMock.containsKey("lat"));
+    assertFalse(activeMock.containsKey("lon"));
+    assertFalse(activeMock.getBoolean("periodic"));
+
+    Bundle fault = new Bundle();
+    fault.putString("module_version", BuildConfig.VERSION_NAME);
+    fault.putBoolean("system_safe", true);
+    fault.putBoolean("system_fault", true);
+    assertFalse(systemReport(fault).getBoolean("mock_mask"));
+
+    SessionStore.stop(context, "");
+    assertEquals(0, SessionStore.rootWaitMillis(context));
+    assertFalse(report(0, 0, 0).getBoolean("mock_mask"));
+
+    SessionStore.update(context, new Coordinate(30, 110), LocationMode.ROOT, false);
+    Bundle activeRoot = report(0, 0, 0);
+    assertTrue(activeRoot.getBoolean("active"));
+    assertFalse(activeRoot.getBoolean("mock_mask"));
+  }
+
+  @Test
   public void probeAndSystemCheckAgreeOnFreshnessWithoutConflatingDistanceAndMockFlag() {
     ProbeActivity probe = Robolectric.buildActivity(ProbeActivity.class).get();
     long now = 10000, applied = 1000;

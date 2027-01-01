@@ -8,9 +8,11 @@ import dev.nirlvy.locationlab.MockFix;
 import dev.nirlvy.locationlab.RootTestScope;
 import dev.nirlvy.locationlab.SessionProvider;
 import dev.nirlvy.locationlab.SessionStore;
+import dev.nirlvy.locationlab.access.LocationSources;
 import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.GlobalScope;
 import dev.nirlvy.locationlab.core.Lease;
+import dev.nirlvy.locationlab.core.SettingsMask;
 import java.lang.reflect.Method;
 import java.util.HashSet;
 import java.util.List;
@@ -23,12 +25,13 @@ import java.util.function.Function;
 final class SystemLocationHook {
   private record State(
       Coordinate point,
+      boolean mockMask,
       long beat,
       int ownerUid,
       Set<Integer> providerUids,
       RootTestScope audience) {}
 
-  private static final State OFF = new State(null, 0, -1, Set.of(), null);
+  private static final State OFF = new State(null, false, 0, -1, Set.of(), null);
   private static volatile State state = OFF;
   private static final AtomicBoolean started = new AtomicBoolean();
   private static final AtomicInteger replacements = new AtomicInteger();
@@ -80,12 +83,24 @@ final class SystemLocationHook {
                   Object registration = p.thisObject;
                   Object owner = XposedHelpers.getObjectField(registration, "this$0");
                   if (!eligible(owner, registration, s)) return;
-                  // The original method still performs expiry, coarse-location and AppOps checks.
-                  Object copy = XposedHelpers.callMethod(p.args[0], "deepCopy");
-                  List<?> fixes = (List<?>) XposedHelpers.callMethod(copy, "asList");
-                  for (Object fix : fixes) if (fix instanceof Location l) MockFix.fill(l, s.point);
-                  p.args[0] = copy;
-                  if (debug) replacements.addAndGet(fixes.size());
+                  if (s.point != null) {
+                    // The original method still performs expiry, coarse-location and AppOps checks.
+                    Object copy = XposedHelpers.callMethod(p.args[0], "deepCopy");
+                    List<?> fixes = (List<?>) XposedHelpers.callMethod(copy, "asList");
+                    MockFix.Sample sample = MockFix.Sample.next();
+                    for (Object fix : fixes)
+                      if (fix instanceof Location l) MockFix.fill(l, s.point, sample);
+                    p.args[0] = copy;
+                    if (debug) replacements.addAndGet(fixes.size());
+                  } else if (s.mockMask) {
+                    List<?> incoming = (List<?>) XposedHelpers.callMethod(p.args[0], "asList");
+                    if (!hasMock(incoming)) return;
+                    Object copy = XposedHelpers.callMethod(p.args[0], "deepCopy");
+                    List<?> fixes = (List<?>) XposedHelpers.callMethod(copy, "asList");
+                    for (Object fix : fixes) if (fix instanceof Location l) clearMock(l);
+                    p.args[0] = copy;
+                    if (debug) replacements.addAndGet(fixes.size());
+                  }
                 } catch (Throwable failure) {
                   error = failure.getClass().getSimpleName();
                   /* An OEM mismatch leaves the original delivery intact. */
@@ -107,13 +122,22 @@ final class SystemLocationHook {
                     || !(p.getResult() instanceof Location original)
                     || p.args.length != 3) return;
                 if (!eligible(p.thisObject, p.args[1], p.args[0], s)) return;
-                Location copy = new Location(original);
-                MockFix.fill(copy, s.point);
-                // Re-apply Android's precision limit after replacing a permitted cached result.
-                Object permitted =
-                    XposedHelpers.callMethod(p.thisObject, "getPermittedLocation", copy, p.args[2]);
-                if (permitted instanceof Location) {
-                  p.setResult(permitted);
+                if (s.point != null) {
+                  Location copy = new Location(original);
+                  MockFix.fill(copy, s.point);
+                  // Re-apply Android's precision limit after replacing a permitted cached result.
+                  Object permitted =
+                      XposedHelpers.callMethod(p.thisObject, "getPermittedLocation", copy, p.args[2]);
+                  if (permitted instanceof Location) {
+                    p.setResult(permitted);
+                    if (debug) replacements.incrementAndGet();
+                  }
+                } else if (s.mockMask && LocationSources.mock(original)) {
+                  // Strip only on the recipient's copy so the provider cache and controller checks
+                  // retain the platform mock flag.
+                  Location copy = new Location(original);
+                  clearMock(copy);
+                  p.setResult(copy);
                   if (debug) replacements.incrementAndGet();
                 }
               } catch (Throwable failure) {
@@ -124,6 +148,25 @@ final class SystemLocationHook {
     } catch (Throwable e) {
       XposedBridge.log("DingDian: system location hooks unavailable");
     }
+  }
+
+  private static boolean hasMock(List<?> fixes) {
+    if (fixes == null) return false;
+    for (Object fix : fixes) {
+      if (fix instanceof Location l && LocationSources.mock(l)) return true;
+    }
+    return false;
+  }
+
+  static void clearMock(Location fix) {
+    if (Build.VERSION.SDK_INT >= 31) fix.setMock(false);
+  }
+
+  static boolean shouldMaskSettings(int callingUid) {
+    State s = live();
+    if (s == null) return false;
+    if (!SettingsMask.shouldMaskCaller(callingUid, s.ownerUid)) return false;
+    return s.audience == null || !s.audience.restricted() || callingUid == s.audience.uid();
   }
 
   private static void hook(ClassLoader loader, String name, String method, XC_MethodHook callback) {
@@ -146,7 +189,7 @@ final class SystemLocationHook {
   private static State live() {
     State s = state;
     long now = SystemClock.elapsedRealtime();
-    return Lease.alive(s.point != null, s.beat, now, 3500) ? s : null;
+    return Lease.alive(s.point != null || s.mockMask, s.beat, now, 3500) ? s : null;
   }
 
   private static boolean eligible(Object manager, Object registration, State s) {
@@ -169,9 +212,14 @@ final class SystemLocationHook {
   }
 
   private static State snapshot(Object service, Bundle result) {
-    if (result == null || !result.getBoolean("active") || result.getInt("owner_uid", -1) < 0)
-      return OFF;
-    RootTestScope audience = RootTestScope.readFrom(result, result.getInt("owner_uid"));
+    if (result == null) return OFF;
+    int ownerUid = result.getInt("owner_uid", -1);
+    if (ownerUid < 0) return OFF;
+    boolean rootActive = result.getBoolean("active");
+    boolean mockMask = !rootActive && result.getBoolean("mock_mask");
+    if (!rootActive && !mockMask) return OFF;
+    RootTestScope audience =
+        rootActive ? RootTestScope.readFrom(result, ownerUid) : RootTestScope.ALL;
     if (audience == null) return OFF;
     // Resolve provider identities outside the listener locks. Never feed a provider its
     // own simulated input: another provider could otherwise cache that copy as a new fix.
@@ -182,24 +230,30 @@ final class SystemLocationHook {
       Object identity = XposedHelpers.callMethod(manager, "getProviderIdentity");
       if (identity != null) excluded.add((int) XposedHelpers.callMethod(identity, "getUid"));
     }
-    return new State(
-        new Coordinate(result.getDouble("lat", Double.NaN), result.getDouble("lon", Double.NaN)),
-        result.getLong("beat"),
-        result.getInt("owner_uid"),
-        Set.copyOf(excluded),
-        audience);
+    Coordinate point =
+        rootActive
+            ? new Coordinate(result.getDouble("lat", Double.NaN), result.getDouble("lon", Double.NaN))
+            : null;
+    return new State(point, mockMask, result.getLong("beat"), ownerUid, Set.copyOf(excluded), audience);
   }
 
   // Use the normal active-registration multiplexer. acceptLocationChange still enforces
   // expiry, permission precision, minimum interval/distance, AppOps and update limits.
   // Never call listener transports, update the provider cache or create a registration.
-  private static int offer(Object service, Class<?> resultType, String provider, State s) {
+  private static int offer(
+      Object service,
+      Class<?> resultType,
+      String provider,
+      State s,
+      long wallTime,
+      long elapsedNanos,
+      MockFix.Sample sample) {
     Object manager = XposedHelpers.callMethod(service, "getLocationProviderManager", provider);
     if (manager == null) return 0;
     Location fix = new Location(provider);
-    fix.setTime(System.currentTimeMillis());
-    fix.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
-    MockFix.fill(fix, s.point);
+    fix.setTime(wallTime);
+    fix.setElapsedRealtimeNanos(elapsedNanos);
+    MockFix.fill(fix, s.point, sample);
     Object result = XposedHelpers.callStaticMethod(resultType, "wrap", List.of(fix));
     int[] accepted = {0};
     Function<Object, Object> operation =
@@ -220,7 +274,7 @@ final class SystemLocationHook {
 
   private static void start(Context context, Object service) {
     if (!started.compareAndSet(false, true)) return;
-    HandlerThread thread = new HandlerThread("DingDianSystemSession");
+    HandlerThread thread = new HandlerThread("location-sys-sync");
     thread.start();
     Handler worker = new Handler(thread.getLooper());
     worker.post(
@@ -269,15 +323,19 @@ final class SystemLocationHook {
                 error = "无法核实系统定位服务 · " + unavailable.getClass().getSimpleName();
               }
               State s = live();
-              if (s != null && resultType != null && result.getBoolean("periodic")) {
+              if (s != null && s.point != null && resultType != null && result.getBoolean("periodic")) {
                 reportedSession = result.getLong("started");
                 reportedPoint = result.getLong("applied");
+                long wallTime = System.currentTimeMillis();
+                long elapsedNanos = SystemClock.elapsedRealtimeNanos();
+                MockFix.Sample frame = MockFix.Sample.next();
                 try {
                   for (String name : new String[] {"gps", "network", "fused"}) {
-                    accepted += offer(service, resultType, name, s);
+                    accepted += offer(service, resultType, name, s, wallTime, elapsedNanos, frame);
                   }
                   // Passive subscriptions only receive a copy when an active request was served.
-                  if (accepted > 0) accepted += offer(service, resultType, "passive", s);
+                  if (accepted > 0)
+                    accepted += offer(service, resultType, "passive", s, wallTime, elapsedNanos, frame);
                 } catch (Throwable unsupported) {
                   // Vendor-specific dispatch contracts must fall back to ordinary provider events.
                   resultType = null;

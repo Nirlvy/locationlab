@@ -36,4 +36,14 @@ public class AmapCoordinatesTest {
     var overseas = new Coordinate(51.5, -0.12);
     assertEquals(overseas, AmapCoordinates.select(overseas, 0, "GCJ02", true).point());
   }
+
+  @Test
+  public void syntheticAddressIsEmittedOnlyWhenDebugIsEnabled() {
+    assertEquals("", AmapCoordinates.debugAddress(false, point));
+    assertEquals("", AmapCoordinates.debugAddress(true, null));
+    String text = AmapCoordinates.debugAddress(true, point);
+    assertTrue(text, text.startsWith("测试位置 "));
+    assertTrue(text, text.contains("31.237000"));
+    assertTrue(text, text.contains("121.487000"));
+  }
 }
