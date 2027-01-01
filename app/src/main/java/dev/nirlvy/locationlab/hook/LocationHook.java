@@ -52,7 +52,8 @@ public final class LocationHook implements IXposedHookLoadPackage {
             b.getDouble("lon", Double.NaN),
             b.getBoolean("mock_mask"),
             b.getLong("beat", 0),
-            b.getBoolean("source_isolation", false));
+            b.getBoolean("source_isolation", false),
+            b.getBoolean("wifi_isolation", false));
     return parsed.equals(SessionSignal.OFF) ? OFF : new Snapshot(parsed, MockFix.Sample.next());
   }
 
@@ -67,6 +68,10 @@ public final class LocationHook implements IXposedHookLoadPackage {
 
   static boolean isolationEnabled() {
     return snapshot.signal.isIsolating(SystemClock.elapsedRealtime());
+  }
+
+  static boolean wifiIsolationEnabled() {
+    return snapshot.signal.isIsolatingWifi(SystemClock.elapsedRealtime());
   }
 
   private static void readSession(Context app) {
@@ -201,9 +206,9 @@ public final class LocationHook implements IXposedHookLoadPackage {
                 }
               });
       if (hooks.isEmpty())
-        XposedBridge.log("DingDian: no callback method " + className + "." + method);
+        XposedBridge.log("Locus: no callback method " + className + "." + method);
     } catch (Throwable e) {
-      XposedBridge.log("DingDian: unavailable callback " + className + "." + method);
+      XposedBridge.log("Locus: unavailable callback " + className + "." + method);
     }
   }
 
@@ -254,7 +259,7 @@ public final class LocationHook implements IXposedHookLoadPackage {
             }
           });
     } catch (Throwable e) {
-      XposedBridge.log("DingDian: unsupported Location method " + name);
+      XposedBridge.log("Locus: unsupported Location method " + name);
     }
   }
 
@@ -270,7 +275,7 @@ public final class LocationHook implements IXposedHookLoadPackage {
             }
           });
     } catch (Throwable e) {
-      XposedBridge.log("DingDian: unsupported Location method " + name);
+      XposedBridge.log("Locus: unsupported Location method " + name);
     }
   }
 }

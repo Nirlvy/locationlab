@@ -13,7 +13,7 @@ import java.util.TreeMap;
 
 /** Restrict an existing Root session to one explicitly participating development app. */
 public record RootTestScope(String pkg, int uid, long installed) {
-  static final String ACTION = "com.nirlvy.locationlab.action.TEST_RECEIVER";
+  static final String ACTION = BuildConfig.APPLICATION_ID + ".action.TEST_RECEIVER";
   public static final RootTestScope ALL = new RootTestScope("", -1, 0);
 
   public boolean restricted() {

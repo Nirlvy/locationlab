@@ -31,6 +31,7 @@ public final class MainActivity extends Activity {
   private AccessDialog accessDialog;
   private Button start, stop, modeButton, currentLocation, favorite, libraryButton;
   private Button scopeSetting;
+  private CheckBox isolateSetting, wifiIsolationSetting;
   private ModeDialog modeDialog;
   private PlaceLibrary library;
   private FavoriteDialog favoriteDialog;
@@ -152,7 +153,7 @@ public final class MainActivity extends Activity {
     toolbar.setGravity(Gravity.CENTER_VERTICAL);
     toolbar.setPadding(dp(22), dp(8), dp(18), dp(8));
     LinearLayout titles = column();
-    TextView title = text("定点", 29);
+    TextView title = text("栖点", 29);
     ui.medium(title);
     titles.addView(title);
     TextView subtitle = text("地图定位 · 使用说明 ›", 11);
@@ -614,6 +615,8 @@ public final class MainActivity extends Activity {
     boolean systemPending = !p.getStringSet("owned", Set.of()).isEmpty();
     long rootWait = SessionStore.rootWaitMillis(this);
     if (scopeSetting != null) scopeSetting.setEnabled(!SessionStore.running() && rootWait == 0);
+    if (isolateSetting != null) isolateSetting.setEnabled(!SessionStore.running());
+    if (wifiIsolationSetting != null) wifiIsolationSetting.setEnabled(!SessionStore.running());
     boolean pending = !active && !stalled && (systemPending || googlePending || rootWait > 0);
     boolean cleaning =
         pending
@@ -874,6 +877,12 @@ public final class MainActivity extends Activity {
 
   private String moduleInfo() {
     var p = SessionStore.prefs(this);
+    var isolationConfig = SessionStore.running() ? p : config();
+    String isolation =
+        "\n隔离配置（高德 / 钉钉）· 基站与 NMEA："
+            + (isolationConfig.getBoolean("source_isolation", false) ? "开启" : "关闭")
+            + " · Wi-Fi 扫描："
+            + (isolationConfig.getBoolean("wifi_isolation", false) ? "开启" : "关闭");
     if (mode.usesMock) {
       boolean active = SessionStore.active(this);
       String channels = String.join(" / ", new TreeSet<>(p.getStringSet("owned", Set.of())));
@@ -885,7 +894,8 @@ public final class MainActivity extends Activity {
           + GoogleMockController.get(this).status()
           + (active && !SessionStore.screenStatus.isEmpty() ? "\n" + SessionStore.screenStatus : "")
           + (active && gap > 0 ? String.format(Locale.ROOT, "\n本次最长更新间隔 %.1f 秒", gap / 1000.0) : "")
-          + (active && gap > 3500 ? "\n更新出现中断，请查看定点的后台运行权限。" : "");
+          + (active && gap > 3500 ? "\n更新出现中断，请查看栖点的后台运行权限。" : "")
+          + isolation;
     }
     var connection = SessionStore.currentConnection();
     boolean connected = connection.state() == RootAvailability.State.SYSTEM;
@@ -901,7 +911,8 @@ public final class MainActivity extends Activity {
                     ? "仅应用模块在线"
                     : SessionStore.moduleIssue(connection.state()))
             + "\n"
-            + clientInfo();
+            + clientInfo()
+            + isolation;
     if (!SessionStore.active(this)) return framework;
     return framework
         + (SessionStore.rootUpdates == null
@@ -929,7 +940,7 @@ public final class MainActivity extends Activity {
         + (p.getString("sdk_error", "").isBlank()
             ? ""
             : "\nSDK 适配异常：" + p.getString("sdk_error", ""))
-        + "\n来源隔离（高德 / 钉钉）："
+        + "\n已连接的隔离客户端："
         + (p.getStringSet("hook_isolated_clients", Set.of()).isEmpty()
             ? "未连接"
             : String.join(" · ", p.getStringSet("hook_isolated_clients", Set.of())))
@@ -954,17 +965,29 @@ public final class MainActivity extends Activity {
     hold.setOnCheckedChangeListener(
         (v, value) -> config().edit().putBoolean(ScreenOffGuard.OPTION, value).apply());
     content.addView(settingNote("仅在定位运行时生效，可能增加耗电。停止定位后可更改。"));
-    CheckBox isolate = setting(content, "来源隔离（高德 / 钉钉）", config().getBoolean("source_isolation", false));
-    isolate.setEnabled(!SessionStore.running());
-    isolate.setOnCheckedChangeListener(
+    isolateSetting =
+        setting(content, "基站与 NMEA 隔离（高德 / 钉钉）", config().getBoolean("source_isolation", false));
+    isolateSetting.setEnabled(!SessionStore.running());
+    isolateSetting.setOnCheckedChangeListener(
         (v, value) -> config().edit().putBoolean("source_isolation", value).apply());
     content.addView(
-        settingNote("勾选目标应用并在 LSPosed 启用后生效：会话期间置空基站、Wi-Fi 扫描与 NMEA。可能影响依赖 Wi-Fi 的场景，停止后可更改。"));
+        settingNote("勾选目标应用并在 LSPosed 启用后生效：会话期间置空基站与 NMEA，不改 Wi-Fi 扫描与当前连接。停止后可更改。"));
+    wifiIsolationSetting =
+        setting(content, "Wi-Fi 扫描隔离（高德 / 钉钉）", config().getBoolean("wifi_isolation", false));
+    wifiIsolationSetting.setEnabled(!SessionStore.running());
+    wifiIsolationSetting.setOnCheckedChangeListener(
+        (v, value) -> config().edit().putBoolean("wifi_isolation", value).apply());
+    content.addView(
+        settingNote("默认关闭。开启后会置空 Wi-Fi 扫描结果并隐藏已连接 BSSID/SSID，可能与依赖 Wi-Fi 扫描或连接 Wi-Fi 的场景冲突。停止后可更改。"));
     Button scope = button("Root 测试范围");
     scopeSetting = scope;
     dialog.setOnDismissListener(
         d -> {
-          if (scopeSetting == scope) scopeSetting = null;
+          if (scopeSetting == scope) {
+            scopeSetting = null;
+            isolateSetting = null;
+            wifiIsolationSetting = null;
+          }
         });
     scope.setEnabled(!SessionStore.running() && SessionStore.rootWaitMillis(this) == 0);
     content.addView(scope);
@@ -981,7 +1004,6 @@ public final class MainActivity extends Activity {
           SessionProvider.setDebug(this, enabled);
           tools.setVisibility(enabled ? View.VISIBLE : View.GONE);
           hold.setEnabled(!SessionStore.running());
-          isolate.setEnabled(!SessionStore.running());
           renderStatus();
         });
     Button probe = button("内置诊断与运行日志");
@@ -995,7 +1017,7 @@ public final class MainActivity extends Activity {
     export.setOnClickListener(v -> DebugReport.request(this));
     tools.addView(export);
     tools.addView(settingNote("导出只含版本、模式和运行统计，不含坐标、应用列表或密钥。"));
-    content.addView(settingNote("定点 " + BuildConfig.VERSION_NAME));
+    content.addView(settingNote("栖点 " + BuildConfig.VERSION_NAME));
     dialog.show();
     ui.styleDialog(dialog);
   }
@@ -1072,12 +1094,12 @@ public final class MainActivity extends Activity {
         .setMessage(
             "默认显示和输入国内常用的 GCJ-02，经度在前，纬度在后。点坐标行可切换百度 BD-09 或 WGS84。切换不会移动地图或修改正在输出的位置。中国大陆以外请使用"
                 + " WGS84。坐标转换存在误差。\n\n"
-                + "无 Root 模式需要选择定点为模拟位置应用。找不到入口时，可在权限检查页查看 ADB"
+                + "无 Root 模式需要选择栖点为模拟位置应用。找不到入口时，可在权限检查页查看 ADB"
                 + " 方法。Android 测试提供者产生的原始位置由平台标记为模拟位置，部分应用可能不采用。可在「设置」调整熄屏更新，开启 Debug 后可查看定位回调。\n\n"
                 + "免 Key 地图由 OpenFreeMap 提供，数据来自 OpenStreetMap /"
                 + " OpenMapTiles；加载地图会向服务方请求当前浏览区域。\n\n"
                 + "多源搜索查询系统、Photon、城镇地名和已配置密钥的高德、百度、腾讯地图。密钥在本机加密保存。点搜索后才提交关键词和指定城市，不附加手机定位。\n\n"
-                + "分享地点到定点只预填内容。点击解析高德短链会向高德请求地点信息。\n\n"
+                + "分享地点到栖点只预填内容。点击解析高德短链会向高德请求地点信息。\n\n"
                 + "收藏和最近选择均保存在本机。收藏夹可直接获取当前位置，清空最近选择会保留收藏。\n\n"
                 + "仅 Root 模块向有效请求定时提供测试位置。系统不支持时会主动请求定位，可能增加耗电。系统定位需要在 LSPosed / Vector"
                 + " 勾选系统框架并重启。系统受理情况与接收端读数需分别核对。\n\n"

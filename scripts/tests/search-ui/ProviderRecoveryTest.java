@@ -151,7 +151,7 @@ public class ProviderRecoveryTest {
       assertFalse(SessionStore.running());
       assertEquals(TWO, driver.record);
       var prefs = SessionStore.prefs(service);
-      assertTrue(prefs.getString("error", "").contains("恢复定点的模拟位置授权"));
+      assertTrue(prefs.getString("error", "").contains("恢复栖点的模拟位置授权"));
 
       ops.setMode(op, uid, service.getPackageName(), AppOpsManager.MODE_ALLOWED);
       driver.allowed = true;

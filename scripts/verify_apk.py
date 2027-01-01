@@ -1,4 +1,4 @@
-"""Verify the ARM64 LocationLab APK and its native-library page alignment."""
+"""Verify the ARM64 Locus APK and its native-library page alignment."""
 import argparse
 import hashlib
 import json

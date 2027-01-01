@@ -10,6 +10,7 @@ import java.lang.reflect.Modifier;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 /**
  * Optional, process-local isolation of inputs used by independent location engines. Design
@@ -36,12 +37,13 @@ final class SourceIsolation {
   }
 
   static void install() {
-    replace(WifiManager.class, "getScanResults", () -> new ArrayList<>());
-    replace(WifiInfo.class, "getBSSID", () -> "02:00:00:00:00:00");
-    replace(WifiInfo.class, "getSSID", () -> "<unknown ssid>");
-    replace(TelephonyManager.class, "getAllCellInfo", () -> new ArrayList<>());
-    replace(TelephonyManager.class, "getNeighboringCellInfo", () -> new ArrayList<>());
-    replace(TelephonyManager.class, "getCellLocation", () -> null);
+    replace(WifiManager.class, "getScanResults", LocationHook::wifiIsolationEnabled, ArrayList::new);
+    replace(WifiInfo.class, "getBSSID", LocationHook::wifiIsolationEnabled, () -> "02:00:00:00:00:00");
+    replace(WifiInfo.class, "getSSID", LocationHook::wifiIsolationEnabled, () -> "<unknown ssid>");
+    replace(TelephonyManager.class, "getAllCellInfo", LocationHook::isolationEnabled, ArrayList::new);
+    replace(
+        TelephonyManager.class, "getNeighboringCellInfo", LocationHook::isolationEnabled, ArrayList::new);
+    replace(TelephonyManager.class, "getCellLocation", LocationHook::isolationEnabled, () -> null);
 
     watchCallbackRegistration(TelephonyManager.class, "requestCellInfoUpdate", "onCellInfo", false);
     watchCallbackRegistration(
@@ -72,7 +74,7 @@ final class SourceIsolation {
     Object get();
   }
 
-  private static void replace(Class<?> owner, String name, Value value) {
+  private static void replace(Class<?> owner, String name, BooleanSupplier enabled, Value value) {
     try {
       routes +=
           XposedBridge.hookAllMethods(
@@ -81,14 +83,14 @@ final class SourceIsolation {
                   new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam p) {
-                      if (!LocationHook.isolationEnabled()) return;
+                      if (!enabled.getAsBoolean()) return;
                       if (LocationHook.collecting()) radioReads.incrementAndGet();
                       p.setResult(value.get());
                     }
                   })
               .size();
     } catch (Throwable e) {
-      XposedBridge.log("DingDian: unsupported source " + name);
+      XposedBridge.log("Locus: unsupported source " + name);
     }
   }
 
@@ -138,7 +140,7 @@ final class SourceIsolation {
                   })
               .size();
     } catch (Throwable e) {
-      XposedBridge.log("DingDian: unsupported registration " + registration);
+      XposedBridge.log("Locus: unsupported registration " + registration);
     }
   }
 
@@ -159,7 +161,7 @@ final class SourceIsolation {
                   })
               .size();
     } catch (Throwable e) {
-      XposedBridge.log("DingDian: unsupported raw transport " + className);
+      XposedBridge.log("Locus: unsupported raw transport " + className);
     }
   }
 }

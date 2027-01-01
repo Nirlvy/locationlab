@@ -52,7 +52,7 @@ public final class AccessDialog {
     TextView intro = ui.text("", 14);
     intro.setTextColor(ui.muted);
     intro.setLineSpacing(ui.dp(3), 1f);
-    intro.setText(controller ? "按当前模式检查。处理后返回会自动刷新，再点击开始定位。" : "内置诊断与定点共用位置权限。");
+    intro.setText(controller ? "按当前模式检查。处理后返回会自动刷新，再点击开始定位。" : "内置诊断与栖点共用位置权限。");
     content.addView(intro);
     row(
         "精确位置 · 必需",
@@ -77,7 +77,7 @@ public final class AccessDialog {
           "模拟位置应用 · 无 Root 模式需要",
           () -> {
             boolean selected = AccessChecks.mockAllowed(activity);
-            return (selected ? "已选择定点" : "未选择定点")
+            return (selected ? "已选择栖点" : "未选择栖点")
                 + (mockMode.get() ? " · 用于持续输出系统模拟位置" : " · 仅 Root 模块无需此授权，清理残留模拟通道时需要");
           },
           "选择模拟位置应用",
@@ -104,7 +104,7 @@ public final class AccessDialog {
                       .getSystemService(PowerManager.class)
                       .isIgnoringBatteryOptimizations(activity.getPackageName());
               String power = restricted ? "系统限制后台活动" : (exempt ? "已豁免标准电池优化" : "标准电池优化生效中");
-              return power + "。切到后台后定位停更，可在应用耗电管理里允许定点后台运行。";
+              return power + "。切到后台后定位停更，可在应用耗电管理里允许栖点后台运行。";
             },
         "电池优化设置",
             () ->
@@ -114,7 +114,7 @@ public final class AccessDialog {
       row(
           controller ? "定位通道与模块诊断" : "模块与会话诊断",
           moduleInfo,
-          controller ? "打开内置诊断" : "返回定点",
+          controller ? "打开内置诊断" : "返回栖点",
           openTarget);
     TextView note = ui.text("", 12);
     note.setTextColor(ui.muted);

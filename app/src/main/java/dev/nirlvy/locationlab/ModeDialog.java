@@ -104,7 +104,7 @@ final class ModeDialog {
     } else {
       message = "仅同签名、精确位置已授权且主动参与的调试应用可直接接入。";
     }
-    if (state.ready()) message += "\nRoot 仍需开启系统定位并允许定点使用精确位置。";
+    if (state.ready()) message += "\nRoot 仍需开启系统定位并允许栖点使用精确位置。";
     reason.setText(locked ? context.getString(R.string.mode_wait_for_cleanup, message) : message);
   }
 

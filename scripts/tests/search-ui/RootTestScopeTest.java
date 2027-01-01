@@ -16,6 +16,7 @@ import dev.nirlvy.locationlab.core.Coordinate;
 import dev.nirlvy.locationlab.core.LocationMode;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -162,6 +163,8 @@ public class RootTestScopeTest {
     install("com.alibaba.android.rimet", dingUid, false, true);
 
     SessionStore.update(app, new Coordinate(30, 110), LocationMode.MOCK, true);
+    SessionProvider.setDebug(app, true);
+    var prefs = SessionStore.prefs(app);
     ShadowBinder.setCallingUid(otherUid);
     shadowOf(provider).setCallingPackage("test.local.other");
 
@@ -179,6 +182,8 @@ public class RootTestScopeTest {
     assertTrue(mockSignal.getBoolean("mock_mask"));
     assertTrue(mockSignal.getLong("beat", 0) > 0);
     assertFalse(mockSignal.getBoolean("source_isolation"));
+    assertTrue(mockSignal.containsKey("wifi_isolation"));
+    assertFalse(mockSignal.getBoolean("wifi_isolation"));
     assertFalse(mockSignal.containsKey("lat"));
     assertFalse(mockSignal.containsKey("lon"));
     assertFalse(mockSignal.containsKey("owner_uid"));
@@ -191,15 +196,42 @@ public class RootTestScopeTest {
     Bundle dingSignal = provider.call("read", null, withToken);
     assertTrue(dingSignal.getBoolean("mock_mask"));
     assertTrue(dingSignal.getBoolean("source_isolation"));
+    assertFalse(dingSignal.getBoolean("wifi_isolation"));
     assertFalse(dingSignal.containsKey("lat"));
     assertFalse(dingSignal.containsKey("lon"));
+    assertFalse(dingSignal.containsKey("owner_uid"));
+
+    SessionStore.update(app, new Coordinate(30, 110), LocationMode.MOCK, true, true);
+    Bundle both = provider.call("read", null, withToken);
+    assertTrue(both.getBoolean("source_isolation"));
+    assertTrue(both.getBoolean("wifi_isolation"));
+    assertFalse(both.containsKey("lat"));
+    assertFalse(both.containsKey("lon"));
+    assertFalse(both.containsKey("owner_uid"));
+
+    ShadowBinder.setCallingUid(otherUid);
+    shadowOf(provider).setCallingPackage("test.local.other");
+    Bundle nonTarget = provider.call("read", null, withToken);
+    assertFalse(nonTarget.getBoolean("source_isolation"));
+    assertFalse(nonTarget.getBoolean("wifi_isolation"));
+
+    ShadowBinder.setCallingUid(dingUid);
+    shadowOf(provider).setCallingPackage("com.alibaba.android.rimet");
+    SessionStore.update(app, new Coordinate(30, 110), LocationMode.MOCK, false, true);
+    Bundle wifiOnly = provider.call("read", null, withToken);
+    assertFalse(wifiOnly.getBoolean("source_isolation"));
+    assertTrue(wifiOnly.getBoolean("wifi_isolation"));
+    assertEquals(Set.of("com.alibaba.android.rimet"), prefs.getStringSet("hook_isolated_clients", Set.of()));
 
     SessionStore.stop(app, "");
     assertEquals(0, SessionStore.rootWaitMillis(app));
     Bundle stoppedSignal = provider.call("read", null, withToken);
     assertFalse(stoppedSignal.getBoolean("mock_mask"));
     assertFalse(stoppedSignal.getBoolean("source_isolation"));
+    assertFalse(stoppedSignal.getBoolean("wifi_isolation"));
     assertFalse(stoppedSignal.containsKey("beat"));
+    assertFalse(prefs.contains("wifi_isolation"));
+    assertFalse(prefs.contains("hook_isolated_clients"));
 
     ShadowBinder.setCallingUid(otherUid);
     shadowOf(provider).setCallingPackage("test.local.other");

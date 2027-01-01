@@ -20,7 +20,8 @@ class ReleaseMetadataTest(unittest.TestCase):
                 release_version(self.app, ref)
 
     def test_legacy_package_probe_and_debuggable_fail(self):
-        for badging in (manifest("dev.nirlvy.locationlab"), manifest(APP + ".probe"),
+        for badging in (manifest("dev.nirlvy.locationlab"), manifest("com.nirlvy.locationlab"),
+                        manifest(APP + ".probe"),
                         self.app + "\napplication-debuggable\n"):
             with self.subTest(badging=badging), self.assertRaises(ValueError):
                 release_version(badging, "refs/heads/main")

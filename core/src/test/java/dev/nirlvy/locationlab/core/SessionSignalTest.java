@@ -13,6 +13,7 @@ public class SessionSignalTest {
     assertFalse(signal.hasPoint(1000));
     assertTrue(signal.isMasking(1000));
     assertTrue(signal.isIsolating(1000));
+    assertFalse(signal.isIsolatingWifi(1000));
     assertTrue(signal.isMasking(4500)); // exactly 3500 ms TTL
     assertTrue(signal.isIsolating(4500));
     assertFalse(signal.isMasking(4501)); // expired
@@ -23,19 +24,37 @@ public class SessionSignalTest {
     SessionSignal noIsolation = SessionSignal.parse(false, false, false, 0, 0, true, 1000, false);
     assertTrue(noIsolation.isMasking(1000));
     assertFalse(noIsolation.isIsolating(1000));
+    assertFalse(noIsolation.isIsolatingWifi(1000));
+  }
+
+  @Test
+  public void wifiIsolationUsesItsOwnFlagAndTheSameLease() {
+    SessionSignal wifi = SessionSignal.parse(false, false, false, 0, 0, true, 1000, false, true);
+    assertTrue(wifi.isolateWifi());
+    assertFalse(wifi.isIsolating(1000));
+    assertFalse(wifi.isIsolatingWifi(999));
+    assertTrue(wifi.isIsolatingWifi(4500));
+    assertFalse(wifi.isIsolatingWifi(4501));
+
+    SessionSignal off = SessionSignal.parse(false, false, false, 0, 0, false, 1000, true, true);
+    assertSame(SessionSignal.OFF, off);
+    assertFalse(off.isolate());
+    assertFalse(off.isolateWifi());
   }
 
   @Test
   public void coordinateBundleEnablesPointMaskAndIsolationWithinLease() {
-    SessionSignal full = SessionSignal.parse(true, true, true, 31.2, 121.5, false, 2000, true);
+    SessionSignal full = SessionSignal.parse(true, true, true, 31.2, 121.5, false, 2000, true, true);
     assertEquals(new Coordinate(31.2, 121.5), full.point());
     assertTrue(full.isolate());
     assertTrue(full.hasPoint(2000));
     assertTrue(full.isMasking(5500));
     assertTrue(full.isIsolating(5500));
+    assertTrue(full.isIsolatingWifi(5500));
     assertFalse(full.hasPoint(5501));
     assertFalse(full.isMasking(5501));
     assertFalse(full.isIsolating(5501));
+    assertFalse(full.isIsolatingWifi(5501));
   }
 
   @Test

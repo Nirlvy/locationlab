@@ -5,7 +5,7 @@ android {
     compileSdk 37
     buildToolsVersion '36.0.0'
     defaultConfig {
-        applicationId 'com.nirlvy.locationlab'
+        applicationId 'com.nirlvy.locus'
         minSdk 28
         targetSdk 37
         versionCode 27

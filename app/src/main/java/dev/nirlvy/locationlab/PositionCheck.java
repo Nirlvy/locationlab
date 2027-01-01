@@ -131,7 +131,7 @@ final class PositionCheck {
             return;
           }
           if (!AccessChecks.mockAllowed(activity)) {
-            Toast.makeText(activity, "请先恢复定点的模拟位置授权", Toast.LENGTH_SHORT).show();
+            Toast.makeText(activity, "请先恢复栖点的模拟位置授权", Toast.LENGTH_SHORT).show();
             return;
           }
           var intent =

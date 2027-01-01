@@ -125,7 +125,7 @@ final class MockProviders {
   }
 
   private void requireAuthorization() {
-    if (!driver.allowed()) throw new SecurityException("请恢复定点的模拟位置授权后清理");
+    if (!driver.allowed()) throw new SecurityException("请恢复栖点的模拟位置授权后清理");
   }
 
   private void drop(String name, RuntimeException failure) {

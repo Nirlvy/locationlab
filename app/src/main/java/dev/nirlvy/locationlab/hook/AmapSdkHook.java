@@ -47,8 +47,43 @@ final class AmapSdkHook {
                 .size();
       } catch (Throwable ignored) {
       }
+      Integer highLevel = trustedLevelHigh(location);
+      if (highLevel != null) {
+        Method getErrorCode = optionalInstance(location, "getErrorCode");
+        Method getTrustedLevel = optionalInstance(location, "getTrustedLevel");
+        if (getErrorCode != null
+            && getErrorCode.getReturnType() == int.class
+            && getTrustedLevel != null
+            && getTrustedLevel.getReturnType() == int.class) {
+          Method getCoordType = optional(location, "getCoordType");
+          Method isOffset = optional(location, "isOffset");
+          try {
+            XposedBridge.hookMethod(
+                getTrustedLevel,
+                new XC_MethodHook() {
+                  @Override
+                  protected void beforeHookedMethod(MethodHookParam p) {
+                    if (!LocationHook.masking()) return;
+                    try {
+                      int errorCode = (int) getErrorCode.invoke(p.thisObject);
+                      String datum =
+                          getCoordType == null ? null : (String) getCoordType.invoke(p.thisObject);
+                      Boolean shifted =
+                          isOffset == null ? null : (Boolean) isOffset.invoke(p.thisObject);
+                      Integer level =
+                          AmapCoordinates.trustedLevel(true, errorCode, datum, shifted, highLevel);
+                      if (level != null) p.setResult(level);
+                    } catch (Throwable ignored) {
+                    }
+                  }
+                });
+            routes++;
+          } catch (Throwable ignored) {
+          }
+        }
+      }
       Class<?> client = Class.forName("com.amap.api.location.AMapLocationClient", false, loader);
-      Binding binding = new Binding(location);
+      Binding binding = new Binding(location, highLevel);
       routes +=
           XposedBridge.hookAllMethods(
                   client,
@@ -126,17 +161,20 @@ final class AmapSdkHook {
 
   private static final class Binding {
     final Class<?> type;
-    final Method clone, errorCode, coordType, offset, address, setMock;
+    final Method clone, errorCode, coordType, offset, address, setMock, setTrustedLevel;
+    final Integer trustedLevelHigh;
     final List<Method> addressParts = new ArrayList<>();
 
-    Binding(Class<?> type) throws ReflectiveOperationException {
+    Binding(Class<?> type, Integer trustedLevelHigh) throws ReflectiveOperationException {
       this.type = type;
+      this.trustedLevelHigh = trustedLevelHigh;
       clone = type.getMethod("clone");
       errorCode = type.getMethod("getErrorCode");
       coordType = optional(type, "getCoordType");
       offset = optional(type, "isOffset");
       address = type.getMethod("setAddress", String.class);
       setMock = optional(type, "setMock", boolean.class);
+      setTrustedLevel = optionalInstance(type, "setTrustedLevel", int.class);
       for (String name :
           new String[] {
             "Country",
@@ -194,6 +232,9 @@ final class AmapSdkHook {
         location.setBearing(sample.bearing());
         location.setAltitude(sample.altitude());
         if (setMock != null) setMock.invoke(copied, false);
+        if (trustedLevelHigh != null && setTrustedLevel != null) {
+          setTrustedLevel.invoke(copied, trustedLevelHigh);
+        }
         for (Method setter : addressParts) setter.invoke(copied, "");
         // No reverse-geocoder key is configured. Never attach the original address to a new fix.
         address.invoke(copied, AmapCoordinates.debugAddress(LocationHook.collecting(), fix.point()));
@@ -207,6 +248,21 @@ final class AmapSdkHook {
         return null;
       }
     }
+  }
+
+  private static Integer trustedLevelHigh(Class<?> type) {
+    try {
+      var field = type.getField("TRUSTED_LEVEL_HIGH");
+      if (!Modifier.isStatic(field.getModifiers()) || field.getType() != int.class) return null;
+      return field.getInt(null);
+    } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+      return null;
+    }
+  }
+
+  private static Method optionalInstance(Class<?> type, String name, Class<?>... arguments) {
+    Method method = optional(type, name, arguments);
+    return method == null || Modifier.isStatic(method.getModifiers()) ? null : method;
   }
 
   private static Method optional(Class<?> type, String name, Class<?>... arguments) {

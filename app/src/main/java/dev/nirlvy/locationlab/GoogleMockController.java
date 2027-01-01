@@ -124,7 +124,7 @@ final class GoogleMockController {
   String status() {
     if (cleanupInProgress()) {
       // A timeout cannot cancel setMockMode(true). Never treat a late result as a clean handoff.
-      if (slowOperation()) return "Google 清理尚未确认。若持续无响应，请在系统设置中强行停止定点，重新打开后点停止清理";
+      if (slowOperation()) return "Google 清理尚未确认。若持续无响应，请在系统设置中强行停止栖点，重新打开后点停止清理";
       return "正在停止 Google 模拟，等待服务确认…";
     }
     String warning = runningWarning();

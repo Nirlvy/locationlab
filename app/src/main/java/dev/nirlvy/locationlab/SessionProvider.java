@@ -71,10 +71,12 @@ public final class SessionProvider extends ContentProvider {
           live && currentModule && (mode == LocationMode.MOCK || mode == LocationMode.ROOT);
       boolean isolate =
           GlobalScope.isolateSources(mask, p.getBoolean("source_isolation", false), callerPackage);
+      boolean isolateWifi =
+          GlobalScope.isolateSources(mask, p.getBoolean("wifi_isolation", false), callerPackage);
       if (debug && mask) {
         var isolatedClients =
             new HashSet<>(p.getStringSet("hook_isolated_clients", java.util.Set.of()));
-        if (isolate) isolatedClients.add(callerPackage);
+        if (isolate || isolateWifi) isolatedClients.add(callerPackage);
         else isolatedClients.remove(callerPackage);
         p.edit().putStringSet("hook_isolated_clients", isolatedClients).apply();
       }
@@ -82,6 +84,7 @@ public final class SessionProvider extends ContentProvider {
       signal.putBoolean("mock_mask", mask);
       if (mask) signal.putLong("beat", SessionStore.beat());
       signal.putBoolean("source_isolation", isolate);
+      signal.putBoolean("wifi_isolation", isolateWifi);
       return signal;
     }
     var clients = SessionStore.clients;
@@ -125,6 +128,13 @@ public final class SessionProvider extends ContentProvider {
             && (system
                 ? SessionStore.currentConnection().state() == RootAvailability.State.SYSTEM
                 : hasSignalToken && caller != owner);
+    // Resolve by Binder-validated caller identity, not a caller-provided package name.
+    boolean isolate =
+        GlobalScope.isolateSources(
+            active || mockMask, p.getBoolean("source_isolation", false), callerPackage);
+    boolean isolateWifi =
+        GlobalScope.isolateSources(
+            active || mockMask, p.getBoolean("wifi_isolation", false), callerPackage);
     boolean collect = debug && active;
     if (collect && system) {
       int count = Math.max(0, extras.getInt("system_replacements", 0));
@@ -150,9 +160,7 @@ public final class SessionProvider extends ContentProvider {
       var edit = p.edit().putLong("hook_seen", SystemClock.elapsedRealtime());
       var isolatedClients =
           new HashSet<>(p.getStringSet("hook_isolated_clients", java.util.Set.of()));
-      if (GlobalScope.isolateSources(
-          active, p.getBoolean("source_isolation", false), callerPackage))
-        isolatedClients.add(callerPackage);
+      if (isolate || isolateWifi) isolatedClients.add(callerPackage);
       else isolatedClients.remove(callerPackage);
       edit.putStringSet("hook_isolated_clients", isolatedClients);
       if (extras.getBoolean("used", false))
@@ -225,11 +233,8 @@ public final class SessionProvider extends ContentProvider {
       result.putLong("started", p.getLong("started", 0));
       result.putLong("applied", p.getLong("applied", 0));
     }
-    // Resolve by Binder-validated caller identity, not a caller-provided package name.
-    result.putBoolean(
-        "source_isolation",
-        GlobalScope.isolateSources(
-            active || mockMask, p.getBoolean("source_isolation", false), callerPackage));
+    result.putBoolean("source_isolation", isolate);
+    result.putBoolean("wifi_isolation", isolateWifi);
     if (diagnostic) {
       // A normal diagnostic read must never count as a module handshake / usage report.
       result.putBoolean("session_active", live);
@@ -277,7 +282,7 @@ public final class SessionProvider extends ContentProvider {
 
   @Override
   public String getType(Uri u) {
-    return "vnd.android.cursor.item/vnd.locationlab.session";
+    return "vnd.android.cursor.item/vnd.locus.session";
   }
 
   @Override

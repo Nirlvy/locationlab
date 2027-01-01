@@ -167,9 +167,9 @@ public final class AccessChecks {
     scroll.addView(panel);
     var note =
         ui.text(
-            "先打开开发者选项，搜索“模拟位置”或“模拟位置信息应用”，选择定点。\n\n"
+            "先打开开发者选项，搜索“模拟位置”或“模拟位置信息应用”，选择栖点。\n\n"
                 + "若系统没有入口，可在自己的设备上开启 USB 调试，连接并授权可信电脑，在电脑的 ADB 终端执行授权命令，再查询结果。"
-                + "显示 allow 后返回定点，再点开始定位。",
+                + "显示 allow 后返回栖点，再点开始定位。",
             14);
     note.setTextColor(ui.muted);
     note.setLineSpacing(ui.dp(3), 1);
@@ -179,7 +179,7 @@ public final class AccessChecks {
     command(activity, ui, panel, "授权", "adb shell appops set" + target + " allow");
     command(activity, ui, panel, "查询", "adb shell appops get" + target);
     command(activity, ui, panel, "停止模拟并清理后撤销", "adb shell appops set" + target + " deny");
-    var hint = ui.text("命令只针对当前用户的定点。厂商或单位策略可能限制 ADB 授权。若命令被拒绝，请先确认设备管理策略。用完可关闭 USB 调试。", 12);
+    var hint = ui.text("命令只针对当前用户的栖点。厂商或单位策略可能限制 ADB 授权。若命令被拒绝，请先确认设备管理策略。用完可关闭 USB 调试。", 12);
     hint.setTextColor(ui.muted);
     hint.setPadding(0, ui.dp(14), 0, 0);
     panel.addView(hint);
@@ -192,7 +192,7 @@ public final class AccessChecks {
             (d, w) ->
                 Toast.makeText(
                         activity,
-                        mockAllowed(activity) ? "已授权，返回后可开始定位" : "系统尚未允许定点模拟位置",
+                        mockAllowed(activity) ? "已授权，返回后可开始定位" : "系统尚未允许栖点模拟位置",
                         Toast.LENGTH_LONG)
                     .show())
         .show();
@@ -232,13 +232,13 @@ public final class AccessChecks {
   public static boolean resolveMissingForStart(Activity a, boolean requireMock) {
     var state = read(a);
     if (!state.precise()) {
-      Toast.makeText(a, "请允许定点使用精确位置，返回后点击开始定位", Toast.LENGTH_LONG).show();
+      Toast.makeText(a, "请允许栖点使用精确位置，返回后点击开始定位", Toast.LENGTH_LONG).show();
       requestLocation(a);
     } else if (!state.locationEnabled()) {
       Toast.makeText(a, "请打开系统定位，返回后点击开始定位", Toast.LENGTH_LONG).show();
       open(a, new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS));
     } else if (requireMock && !state.mockSelected()) {
-      Toast.makeText(a, "请选择定点为模拟位置应用，返回后点击开始定位", Toast.LENGTH_LONG).show();
+      Toast.makeText(a, "请选择栖点为模拟位置应用，返回后点击开始定位", Toast.LENGTH_LONG).show();
       mockAppSettings(a);
     } else {
       return false;

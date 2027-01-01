@@ -1,5 +1,6 @@
 # Standalone tests with a fake adb. No connected phone or Pester dependency needed.
 # The helper invokes this file with the normal adb arguments via -AdbPath.
+$packageName = 'com.nirlvy.locus'
 if ($args.Count) {
     $command = $args -join ' '
     if ($command -eq 'devices') {
@@ -11,12 +12,12 @@ if ($args.Count) {
     $serial = $Matches[1]
     $query = $Matches[2]
     if ($serial -ne $fixture.expectedSerial) { throw 'Wrong device' }
-    $base = "--user $($fixture.expectedUser) com.nirlvy.locationlab"
+    $base = "--user $($fixture.expectedUser) $packageName"
     $op = "$base android:mock_location"
     if ($query -eq 'am get-current-user') { '10' }
     elseif ($query -eq "pm list packages $base") {
         'package:dev.nirlvy.locationlab.probe'
-        if ($fixture.installed) { 'package:com.nirlvy.locationlab' }
+        if ($fixture.installed) { "package:$packageName" }
     } elseif ($query -eq "dumpsys batterystats --history | grep -E ' [+-]screen( |$)'") {
         if ($fixture.failHistory) {
             'Permission Denial for PRIVATE_DATA'
@@ -34,7 +35,7 @@ if ($args.Count) {
         else { "MOCK_LOCATION: $($fixture.mode); time=+10s ago" }
     } elseif ($query -eq "dumpsys activity services $base") {
         'ACTIVITY MANAGER SERVICES (dumpsys activity services)'
-        if ($fixture.running) { 'ServiceRecord{test u10 com.nirlvy.locationlab/.LocationSessionService}' }
+        if ($fixture.running) { "ServiceRecord{test u10 $packageName/dev.nirlvy.locationlab.LocationSessionService}" }
     } elseif ($query -in @("appops set $op allow", "appops set $op deny")) {
         $fixture.writes++
         if (-not $fixture.ignoreWrite) { $fixture.mode = $args[-1] }
@@ -49,7 +50,7 @@ $fixture = @{
     devices=@('alpha'); expectedSerial='alpha'; expectedUser=10
     installed=$true; mode='default'; writes=0; running=$false; ignoreWrite=$false
 }
-function Assert-DingDianFailure([scriptblock]$Run, [string]$Message) {
+function Assert-LocusFailure([scriptblock]$Run, [string]$Message) {
     try { $null = & $Run } catch {
         if ($_.Exception.Message -notlike "*$Message*") { throw }
         return
@@ -65,25 +66,25 @@ if (-not $status.Changed -or $status.Mode -ne 'allow' -or $fixture.writes -ne 1)
 $status = & $helper -AdbPath $fakeAdb -Action Allow
 if ($status.Changed -or $fixture.writes -ne 1) { throw 'Idempotent allow' }
 $fixture.running = $true
-Assert-DingDianFailure { & $helper -AdbPath $fakeAdb -Action Revoke } '停止模拟'
+Assert-LocusFailure { & $helper -AdbPath $fakeAdb -Action Revoke } '停止模拟'
 if ($fixture.writes -ne 1) { throw 'Revoked during an active session' }
 $fixture.running = $false
 $status = & $helper -AdbPath $fakeAdb -Action Revoke
 if ($status.Mode -ne 'deny' -or $fixture.writes -ne 2) { throw 'Revoke' }
 $fixture.ignoreWrite = $true
-Assert-DingDianFailure { & $helper -AdbPath $fakeAdb -Action Allow } '未确认更改'
+Assert-LocusFailure { & $helper -AdbPath $fakeAdb -Action Allow } '未确认更改'
 $fixture.installed = $false
-Assert-DingDianFailure { & $helper -AdbPath $fakeAdb } '没有定点主程序'
+Assert-LocusFailure { & $helper -AdbPath $fakeAdb } '没有栖点主程序'
 $fixture.installed = $true
 $fixture.devices = @('alpha','beta')
-Assert-DingDianFailure { & $helper -AdbPath $fakeAdb } '多台设备'
-Assert-DingDianFailure { & $helper -AdbPath $fakeAdb -Serial 'gamma' } '未连接或未授权'
+Assert-LocusFailure { & $helper -AdbPath $fakeAdb } '多台设备'
+Assert-LocusFailure { & $helper -AdbPath $fakeAdb -Serial 'gamma' } '未连接或未授权'
 $fixture.expectedSerial = 'beta'
 $fixture.expectedUser = 0
 $status = & $helper -AdbPath $fakeAdb -Serial beta -UserId 0
 if ($status.UserId -ne 0 -or $fixture.writes -ne 3) { throw 'Explicit user' }
 $fixture.devices = @()
-Assert-DingDianFailure { & $helper -AdbPath $fakeAdb } '没有已授权'
+Assert-LocusFailure { & $helper -AdbPath $fakeAdb } '没有已授权'
 '12 mock-location checks passed without a device'
 
 $fixture.devices = @('beta')
@@ -98,7 +99,7 @@ $fixture.events = @'
   12-31 23:59:59.610: gps provider -registration 1010023/com.autonavi.minimap/AAA
   12-31 23:59:59.621: network provider +registration 1010024/com.baidu.BaiduMap/BBB -> Request[PRIVATE_DATA]
   12-31 23:59:59.622: passive provider +registration 1010025/com.tencent.map/CCC
-  12-31 23:59:59.623: fused provider +registration 1010026/com.nirlvy.locationlab/DDD
+  12-31 23:59:59.623: fused provider +registration 1010026/com.nirlvy.locus/DDD
   12-31 23:59:59.625: gps provider +registration 10023/com.autonavi.minimap/OTHER_USER
   12-31 23:59:59.626: gps provider +registration 1010023/com.tencent.map.extra/PRIVATE_DATA
   12-31 23:59:59.627: gps provider +registration 1010023/com.example.unrelated/PRIVATE_DATA
@@ -112,11 +113,11 @@ $fixture.events = @'
 '@
 $rows = @(& $helper -AdbPath $fakeAdb -Action Timeline)
 if ($rows.Count -ne 9 -or $rows[0].Time -ne '12-31 23:59:59.500' -or $rows[-1].Time -ne '01-01 00:00:13.250') { throw 'Last GPS window' }
-if (($rows.App -join '/') -ne '系统/高德/旧版接收端/高德/百度/腾讯/定点/旧版接收端/系统') { throw 'Out-of-order or unrelated client' }
+if (($rows.App -join '/') -ne '系统/高德/旧版接收端/高德/百度/腾讯/栖点/旧版接收端/系统') { throw 'Out-of-order or unrelated client' }
 if (($rows.Event -join '/') -ne '开始模拟/进入后台/冻结/取消订阅/订阅/订阅/订阅/解冻中/结束模拟') { throw 'Unexpected event types' }
 if ($rows[4].Source -ne 'network' -or ($rows | ConvertTo-Json) -match 'PRIVATE_DATA|101002|OTHER_USER|AAA|com\.') { throw 'Raw data leak' }
 $fixture.events += "`n  01-01 00:01:00.000: gps provider added mock provider override"
-Assert-DingDianFailure { & $helper -AdbPath $fakeAdb -Action Timeline } '区间不完整'
+Assert-LocusFailure { & $helper -AdbPath $fakeAdb -Action Timeline } '区间不完整'
 $fixture.events = @'
     03-05 12:58:50.123: gps provider added mock provider override
     03-05 12:59:00.124: Uid: 10025, Pkg: com.tencent.map, Freeze: true, Result: = PRIVATE_DATA state=FREEZE_SUCCEEDED, resuming=0
@@ -161,7 +162,7 @@ $rows = @(& $helper -AdbPath $fakeAdb -Action Timeline -UserId 0)
 if ($rows.Count -ne 5 -or $rows[3].Event -ne '冻结') { throw 'Unavailable display history' }
 $fixture.expectedUser = 10
 $fixture.events = 'No retained history'
-Assert-DingDianFailure { & $helper -AdbPath $fakeAdb -Action Timeline } '区间不完整'
+Assert-LocusFailure { & $helper -AdbPath $fakeAdb -Action Timeline } '区间不完整'
 $fixture.failLog = $true
 try {
     & $helper -AdbPath $fakeAdb -Action Timeline

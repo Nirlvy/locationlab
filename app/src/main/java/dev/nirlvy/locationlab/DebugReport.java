@@ -24,7 +24,7 @@ final class DebugReport {
           new Intent(Intent.ACTION_CREATE_DOCUMENT)
               .addCategory(Intent.CATEGORY_OPENABLE)
               .setType("text/plain")
-              .putExtra(Intent.EXTRA_TITLE, "LocationLab-" + BuildConfig.VERSION_NAME + ".txt"),
+              .putExtra(Intent.EXTRA_TITLE, "Locus-" + BuildConfig.VERSION_NAME + ".txt"),
           EXPORT);
     } catch (ActivityNotFoundException | SecurityException unavailable) {
       Toast.makeText(activity, "系统未提供文件保存入口", Toast.LENGTH_SHORT).show();
@@ -35,7 +35,7 @@ final class DebugReport {
     if (!DebugOptions.enabled(context)) return "";
     var prefs = SessionStore.prefs(context);
     var mode = LocationMode.from(prefs.getString("mode", ""));
-    return "定点 "
+    return "栖点 "
         + BuildConfig.VERSION_NAME
         + "\n最近会话模式 "
         + (mode == null ? "暂无记录" : mode.id)

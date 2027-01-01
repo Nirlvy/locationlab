@@ -47,7 +47,7 @@ final class SettingsProviderHook {
             }
           });
     } catch (Throwable e) {
-      XposedBridge.log("DingDian: settings provider watch unavailable");
+      XposedBridge.log("Locus: settings provider watch unavailable");
     }
   }
 
@@ -84,7 +84,7 @@ final class SettingsProviderHook {
           });
       callHooked = true;
     } catch (Throwable e) {
-      XposedBridge.log("DingDian: settings provider call hook unavailable");
+      XposedBridge.log("Locus: settings provider call hook unavailable");
     }
     try {
       XposedBridge.hookAllMethods(
@@ -114,7 +114,7 @@ final class SettingsProviderHook {
           });
     } catch (Throwable e) {
       if (!callHooked) installed.set(false);
-      XposedBridge.log("DingDian: settings provider query hook unavailable");
+      XposedBridge.log("Locus: settings provider query hook unavailable");
     }
   }
 

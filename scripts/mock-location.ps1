@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-在已授权 USB 调试的手机上查询定点的模拟位置权限或系统定位事件。默认只读。
+在已授权 USB 调试的手机上查询栖点的模拟位置权限或系统定位事件。默认只读。
 .EXAMPLE
 ./mock-location.ps1
 .EXAMPLE
@@ -22,7 +22,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$packageName = 'com.nirlvy.locationlab'
+$packageName = 'com.nirlvy.locus'
 $operation = 'android:mock_location'
 if (-not $AdbPath) {
     $local = Join-Path (Split-Path -Parent $PSScriptRoot) '.tools/android/sdk/platform-tools/adb.exe'
@@ -36,7 +36,7 @@ if (-not $AdbPath) {
 }
 $AdbPath = (Resolve-Path -LiteralPath $AdbPath).Path
 
-function Invoke-DingDianAdb([string[]]$Arguments) {
+function Invoke-LocusAdb([string[]]$Arguments) {
     $response = & $AdbPath @Arguments 2>&1
     $status = $LASTEXITCODE
     $content = ($response | Out-String).Trim()
@@ -46,7 +46,7 @@ function Invoke-DingDianAdb([string[]]$Arguments) {
     return $content
 }
 
-$attached = @(foreach ($line in (Invoke-DingDianAdb @('devices')) -split '\r?\n') {
+$attached = @(foreach ($line in (Invoke-LocusAdb @('devices')) -split '\r?\n') {
     if ($line -match '^(\S+)\s+device\s*$') { $Matches[1] }
 })
 if (-not $attached.Count) { throw '没有已授权的设备。请打开 USB 调试、连接手机并在手机上允许这台电脑。' }
@@ -59,26 +59,26 @@ if ($Serial) {
 }
 $deviceShell = @('-s', $Serial, 'shell')
 if (-not $PSBoundParameters.ContainsKey('UserId')) {
-    $current = Invoke-DingDianAdb ($deviceShell + @('am','get-current-user'))
+    $current = Invoke-LocusAdb ($deviceShell + @('am','get-current-user'))
     if ($current -notmatch '^\d{1,5}$') { throw '无法判断当前 Android 用户。请用 -UserId 指定应用所在用户。' }
     $UserId = [int]$current
 }
 $userArgs = @('--user', "$UserId")
-$packages = Invoke-DingDianAdb ($deviceShell + @('pm','list','packages') + $userArgs + @($packageName))
+$packages = Invoke-LocusAdb ($deviceShell + @('pm','list','packages') + $userArgs + @($packageName))
 if (($packages -split '\r?\n') -notcontains "package:$packageName") {
-    throw "Android 用户 $UserId 下没有定点主程序。请核对安装和用户。"
+    throw "Android 用户 $UserId 下没有栖点主程序。请核对安装和用户。"
 }
 
 # The system and the vendor can log in separate sections. Use the last pair
 # of GPS markers as a device-wide time window, not proof of which app set it.
-function Get-DingDianTimeline {
+function Get-LocusTimeline {
     try {
-        $dump = Invoke-DingDianAdb ($deviceShell + @('dumpsys','location'))
+        $dump = Invoke-LocusAdb ($deviceShell + @('dumpsys','location'))
     } catch {
         throw '无法读取系统定位事件。请检查设备连接和系统限制。'
     }
     $apps = @{
-        'com.nirlvy.locationlab' = '定点'
+        'com.nirlvy.locus' = '栖点'
         'dev.nirlvy.locationlab.probe' = '旧版接收端'
         'com.autonavi.minimap' = '高德'
         'com.baidu.BaiduMap' = '百度'
@@ -137,7 +137,7 @@ function Get-DingDianTimeline {
     # Some devices retain display transitions in wall time. Other clocks
     # cannot be safely correlated with the location log, so omit them.
     try {
-        $history = Invoke-DingDianAdb ($deviceShell + @("dumpsys batterystats --history | grep -E ' [+-]screen( |$)'"))
+        $history = Invoke-LocusAdb ($deviceShell + @("dumpsys batterystats --history | grep -E ' [+-]screen( |$)'"))
         $clients += @(foreach ($line in ($history -split '\r?\n')) {
             if ($line -cmatch '^\s*(\d\d-\d\d \d\d:\d\d:\d\d\.\d{3})\s+\d+\s+(?:\S+\s+)*?([+-])screen(?:\s|$)') {
                 $display = if ($Matches[2] -eq '+') { '亮屏' } else { '熄屏' }
@@ -158,30 +158,30 @@ function Get-DingDianTimeline {
 }
 
 if ($Action -eq 'Timeline') {
-    Get-DingDianTimeline
+    Get-LocusTimeline
     return
 }
 
-function Get-DingDianMockMode {
-    $raw = Invoke-DingDianAdb ($deviceShell + @('appops','get') + $userArgs + @($packageName, $operation))
+function Get-LocusMockMode {
+    $raw = Invoke-LocusAdb ($deviceShell + @('appops','get') + $userArgs + @($packageName, $operation))
     if ($raw -match '(?im)^\s*(?:android:)?mock_location:\s*(\w+)') { return $Matches[1].ToLowerInvariant() }
     if ($raw -match '(?i)no operations|default mode') { return 'default' }
-    throw '系统未返回可识别的模拟位置状态。请在定点的权限检查页核对。'
+    throw '系统未返回可识别的模拟位置状态。请在栖点的权限检查页核对。'
 }
 
-$before = Get-DingDianMockMode
+$before = Get-LocusMockMode
 $mode = $before
 if ($Action -in @('Allow','Revoke')) {
     $wanted = if ($Action -eq 'Allow') { 'allow' } else { 'deny' }
     if ($wanted -ne $before -and $PSCmdlet.ShouldProcess("$Serial / Android 用户 $UserId / $packageName", "设置 $operation 为 $wanted")) {
         if ($Action -eq 'Revoke') {
-            $services = Invoke-DingDianAdb ($deviceShell + @('dumpsys','activity','services') + $userArgs + @($packageName))
+            $services = Invoke-LocusAdb ($deviceShell + @('dumpsys','activity','services') + $userArgs + @($packageName))
             if ($services -notmatch 'ACTIVITY MANAGER SERVICES' -or $services -match 'LocationSessionService') {
-                throw '请先在定点里停止模拟并确认清理完成，再撤销授权。'
+                throw '请先在栖点里停止模拟并确认清理完成，再撤销授权。'
             }
         }
-        $null = Invoke-DingDianAdb ($deviceShell + @('appops','set') + $userArgs + @($packageName,$operation,$wanted))
-        $mode = Get-DingDianMockMode
+        $null = Invoke-LocusAdb ($deviceShell + @('appops','set') + $userArgs + @($packageName,$operation,$wanted))
+        $mode = Get-LocusMockMode
         if ($mode -ne $wanted) { throw "系统返回 $mode，未确认更改。请检查厂商或设备管理策略。" }
     }
 }
@@ -191,5 +191,5 @@ if ($Action -in @('Allow','Revoke')) {
     UserId = $UserId
     Mode = $mode
     Changed = ($before -ne $mode)
-    Hint = if ($mode -eq 'allow') { '已授权，请返回定点检查状态并手动开始。' } else { '未授权。请在开发者选项选择定点，或在自己的设备上使用 -Action Allow。' }
+    Hint = if ($mode -eq 'allow') { '已授权，请返回栖点检查状态并手动开始。' } else { '未授权。请在开发者选项选择栖点，或在自己的设备上使用 -Action Allow。' }
 }

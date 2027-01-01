@@ -308,7 +308,7 @@ final class PlaceSearchClient implements AutoCloseable {
         .url(url)
         .header(
             "User-Agent",
-            "DingDian/"
+            "Locus/"
                 + BuildConfig.VERSION_NAME
                 + " (Android; "
                 + BuildConfig.APPLICATION_ID

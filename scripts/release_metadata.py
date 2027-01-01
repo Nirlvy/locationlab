@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import subprocess
 
-APP = "com.nirlvy.locationlab"
+APP = "com.nirlvy.locus"
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 
 

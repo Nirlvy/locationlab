@@ -6,7 +6,7 @@ import java.util.Set;
 import org.junit.Test;
 
 public class GlobalScopeTest {
-  private static final String OWNER = "dev.nirlvy.locationlab";
+  private static final String OWNER = "com.nirlvy.locus";
 
   @Test
   public void embeddedMapSdksKeepRadioSourcesEvenWhenGlobalIsolationIsRequested() {

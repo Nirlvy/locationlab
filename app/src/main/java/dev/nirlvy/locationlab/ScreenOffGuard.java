@@ -30,7 +30,7 @@ final class ScreenOffGuard {
     if (!enabled || unavailable) return;
     try {
       if (lock == null) {
-        lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LocationLab:ScreenOffUpdates");
+        lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Locus:ScreenOffUpdates");
         lock.setReferenceCounted(false);
       }
       if (!lock.isHeld() || now >= renewAt) {

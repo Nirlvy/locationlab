@@ -37,7 +37,7 @@ public final class ProbeActivity extends Activity {
   private final Handler handler = new Handler(Looper.getMainLooper());
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
   private Bundle diagnosis;
-  private String diagnosisError = "正在检查定点会话…";
+  private String diagnosisError = "正在检查栖点会话…";
   private final Runnable refresh =
       new Runnable() {
         public void run() {
@@ -258,11 +258,11 @@ public final class ProbeActivity extends Activity {
           String error = "";
           try {
             result = sessionInfo(this);
-            if (result == null) error = "定点未返回会话诊断";
+            if (result == null) error = "栖点未返回会话诊断";
           } catch (SecurityException e) {
             error = "请在设置中开启 Debug";
           } catch (IllegalArgumentException e) {
-            error = "无法读取定点会话，请重新打开诊断";
+            error = "无法读取栖点会话，请重新打开诊断";
           } catch (RuntimeException e) {
             error = "暂时无法读取会话，请稍后重试";
           }
@@ -287,7 +287,7 @@ public final class ProbeActivity extends Activity {
     if (!active)
       return diagnosis.getBoolean("session_active") || diagnosis.getBoolean("session_stalled")
           ? "主程序更新已中断，请检查后台运行权限"
-          : "定点当前没有正在运行的定位会话";
+          : "栖点当前没有正在运行的定位会话";
     boolean systemConnected =
         diagnosis.getInt("system_routes") > 0 || diagnosis.getBoolean("system_periodic");
     if (mode == null) return "无法识别定位模式";
@@ -303,15 +303,15 @@ public final class ProbeActivity extends Activity {
                 ? AccessChecks.moduleText(
                     ModuleState.from(
                         true, diagnosis.getLong("hook_seen"), diagnosis.getLong("hook_used"), now))
-                : "定点正在输出无 Root 模拟位置";
+                : "栖点正在输出无 Root 模拟位置";
     if (root)
       return diagnosis.getString("root_progress", "等待模块报告")
           + "\n"
           + state
-          + "\n纯 Root 模式会排除定点自身，请用其他应用核对定位。";
+          + "\n纯 Root 模式会排除栖点自身，请用其他应用核对定位。";
     if (!diagnosis.getString("provider_warning", "").isBlank())
       state += "\n" + diagnosis.getString("provider_warning");
-    if (diagnosis.getLong("longest_gap") > 3500) state += "\n更新曾中断，请检查定点的后台运行权限";
+    if (diagnosis.getLong("longest_gap") > 3500) state += "\n更新曾中断，请检查栖点的后台运行权限";
     Coordinate point = new Coordinate(diagnosis.getDouble("lat"), diagnosis.getDouble("lon"));
     CoordinateSystem display = displaySystem();
     return state

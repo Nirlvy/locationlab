@@ -187,6 +187,11 @@ public final class SessionStore {
   }
 
   public static void update(Context c, Coordinate point, LocationMode mode, boolean isolate) {
+    update(c, point, mode, isolate, false);
+  }
+
+  public static void update(
+      Context c, Coordinate point, LocationMode mode, boolean isolate, boolean isolateWifi) {
     // A report for the previous point must finish before we reset its counters and publish
     // the new coordinates. This is also the lock used by calls and Debug changes.
     synchronized (SessionProvider.class) {
@@ -222,6 +227,7 @@ public final class SessionStore {
           .remove("periodic_point_count")
           .remove("target")
           .putBoolean("source_isolation", isolate)
+          .putBoolean("wifi_isolation", isolateWifi)
           .putBoolean("active", true)
           .remove("beat")
           .putString("error", "")
@@ -252,6 +258,7 @@ public final class SessionStore {
       edit.remove("lat")
           .remove("lon")
           .putBoolean("active", false)
+          .remove("wifi_isolation")
           .remove("hook_isolated_clients")
           .remove("beat")
           .putString("error", error)

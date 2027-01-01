@@ -111,6 +111,7 @@ public class ExternalSearchTest {
     assertEquals("application/json", search.header("Accept"));
     assertEquals("text/html", share.header("Accept"));
     for (var request : List.of(search, share)) {
+      assertTrue(request.header("User-Agent").startsWith("Locus/"));
       assertTrue(request.header("User-Agent").contains(BuildConfig.APPLICATION_ID));
       assertTrue(request.header("User-Agent").contains(BuildConfig.VERSION_NAME));
     }
@@ -397,7 +398,7 @@ public class ExternalSearchTest {
         Source.plan(Set.of(Source.AMAP, Source.TENCENT, Source.BAIDU)));
     assertEquals(6, Source.values().length);
     assertEquals("amap_web_secret", SearchKey.entry(Source.AMAP));
-    assertEquals("locationlab.amap.web", SearchKey.alias(Source.AMAP));
+    assertEquals("locus.amap.web", SearchKey.alias(Source.AMAP));
     assertNotEquals(SearchKey.alias(Source.TENCENT), SearchKey.alias(Source.BAIDU));
     assertThrows(IllegalArgumentException.class, () -> SearchKey.alias(Source.PHOTON));
   }

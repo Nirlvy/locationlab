@@ -8,6 +8,27 @@ public class AmapCoordinatesTest {
   private final Coordinate point = new Coordinate(31.237, 121.487);
 
   @Test
+  public void successfulMaskedFixesUseHighTrustForConfirmedDatum() {
+    Integer high = 7;
+    assertEquals(high, AmapCoordinates.trustedLevel(true, 0, "WGS84", true, high));
+    assertEquals(high, AmapCoordinates.trustedLevel(true, 0, "GCJ02", false, high));
+    assertEquals(high, AmapCoordinates.trustedLevel(true, 0, null, true, high));
+    assertEquals(high, AmapCoordinates.trustedLevel(true, 0, null, false, high));
+    assertEquals(high, AmapCoordinates.trustedLevel(true, 0, "", false, high));
+    assertEquals(high, AmapCoordinates.trustedLevel(true, 0, " \t", true, high));
+  }
+
+  @Test
+  public void unmaskedFailedOrUnconfirmedDatumFixesKeepOriginalTrust() {
+    assertNull(AmapCoordinates.trustedLevel(true, 0, null, null, 1));
+    assertNull(AmapCoordinates.trustedLevel(true, 0, "", null, 1));
+    assertNull(AmapCoordinates.trustedLevel(true, 0, " \t", null, 1));
+    assertNull(AmapCoordinates.trustedLevel(false, 0, "WGS84", false, 1));
+    assertNull(AmapCoordinates.trustedLevel(true, 13, "GCJ02", true, 1));
+    assertNull(AmapCoordinates.trustedLevel(true, 0, "BD09", true, 1));
+  }
+
+  @Test
   public void explicitlyWgsResultIsNotShiftedEvenIfOffsetFlagDisagrees() {
     assertEquals(point, AmapCoordinates.select(point, 0, "WGS84", true).point());
   }

@@ -34,7 +34,7 @@ final class SearchKey {
   }
 
   static String alias(Source source) {
-    return "locationlab." + prefix(source) + ".web";
+    return "locus." + prefix(source) + ".web";
   }
 
   SearchKey(SharedPreferences prefs, Source source) {

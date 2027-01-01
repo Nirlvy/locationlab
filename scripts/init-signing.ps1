@@ -2,7 +2,7 @@ $ErrorActionPreference='Stop'
 $workspace=Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $workspace
 if ((Test-Path 'signing/locationlab.p12') -or (Test-Path 'signing/locationlab.properties')) {
-    throw '已有定点签名文件或配置，无法覆盖。'
+    throw '已有栖点签名文件或配置，无法覆盖。'
 }
 $localJdk=Get-ChildItem -LiteralPath '.tools\android\jdk' -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
 if($localJdk){$env:JAVA_HOME=$localJdk.FullName}

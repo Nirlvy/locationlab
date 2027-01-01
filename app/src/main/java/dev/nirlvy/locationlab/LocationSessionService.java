@@ -38,6 +38,7 @@ public final class LocationSessionService extends Service {
   private MockFix.Sample frameSample;
 
   static Intent applyIntent(Context context, Coordinate point, LocationMode mode) {
+    var config = context.getSharedPreferences("config", Context.MODE_PRIVATE);
     return new Intent(context, LocationSessionService.class)
         .setAction(APPLY)
         .putExtra(
@@ -46,11 +47,8 @@ public final class LocationSessionService extends Service {
         .putExtra("lat", point.latitude())
         .putExtra("lon", point.longitude())
         .putExtra("mode", mode.id)
-        .putExtra(
-            "source_isolation",
-            context
-                .getSharedPreferences("config", Context.MODE_PRIVATE)
-                .getBoolean("source_isolation", false));
+        .putExtra("source_isolation", config.getBoolean("source_isolation", false))
+        .putExtra("wifi_isolation", config.getBoolean("wifi_isolation", false));
   }
 
   static Intent stopIntent(Context context) {
@@ -224,7 +222,7 @@ public final class LocationSessionService extends Service {
           new NotificationChannel("simulation", "定位模拟", NotificationManager.IMPORTANCE_LOW));
       // Extras do not distinguish PendingIntents. Allocate the identity before startForeground
       // and keep it across point changes, while the session's "started" time is recorded later.
-      if (!running) notificationStop = Uri.parse("locationlab://stop/" + UUID.randomUUID());
+      if (!running) notificationStop = Uri.parse("locus://stop/" + UUID.randomUUID());
       PendingIntent stop =
           PendingIntent.getService(
               this,
@@ -242,7 +240,7 @@ public final class LocationSessionService extends Service {
       Notification n =
           new Notification.Builder(this, "simulation")
               .setSmallIcon(R.drawable.ic_location)
-              .setContentTitle(requestedMode.usesMock ? "定点正在模拟位置" : "定点的 Root 模块正在运行")
+              .setContentTitle(requestedMode.usesMock ? "栖点正在模拟位置" : "栖点的 Root 模块正在运行")
               .setContentText(requestedMode.usesMock ? "点此核对模拟位置，停止后恢复系统定位" : "点击返回，可随时停止定位模拟")
               .setContentIntent(open)
               .setOngoing(true)
@@ -268,7 +266,12 @@ public final class LocationSessionService extends Service {
         startScreenGuard();
       }
       mode = requestedMode;
-      SessionStore.update(this, point, mode, intent.getBooleanExtra("source_isolation", false));
+      SessionStore.update(
+          this,
+          point,
+          mode,
+          intent.getBooleanExtra("source_isolation", false),
+          intent.getBooleanExtra("wifi_isolation", false));
       handler.removeCallbacks(tick);
       running = true;
       tick.run();
@@ -544,7 +547,7 @@ public final class LocationSessionService extends Service {
               "error",
               AccessChecks.mockAllowed(this)
                   ? "部分模拟通道未能清理，请重试停止 · " + providers.warnings()
-                  : "请先恢复定点的模拟位置授权，再点停止清理")
+                  : "请先恢复栖点的模拟位置授权，再点停止清理")
           .apply();
     stopForeground(STOP_FOREGROUND_REMOVE);
   }

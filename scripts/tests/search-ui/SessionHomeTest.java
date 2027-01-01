@@ -14,6 +14,7 @@ import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.TextView;
 import com.google.android.gms.tasks.Task;
 import com.google.android.gms.tasks.TaskCompletionSource;
@@ -74,6 +75,60 @@ public class SessionHomeTest {
 
   private static void refresh() {
     shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1650));
+  }
+
+  @Test
+  public void isolationSettingsSaveIndependentlyAndFollowSessionState() {
+    var app = RuntimeEnvironment.getApplication();
+    var config = app.getSharedPreferences("config", Context.MODE_PRIVATE);
+    try (var controller = Robolectric.buildActivity(MainActivity.class).setup()) {
+      var home = controller.get();
+      var settingsButton = find(home.getWindow().getDecorView(), "设置");
+      settingsButton.performClick();
+      var dialog = ShadowAlertDialog.getLatestAlertDialog();
+      var content = dialog.getWindow().getDecorView();
+      var cell = (CheckBox) find(content, "基站与 NMEA 隔离（高德 / 钉钉）");
+      var wifi = (CheckBox) find(content, "Wi-Fi 扫描隔离（高德 / 钉钉）");
+      assertTrue(cell.isEnabled());
+      assertTrue(wifi.isEnabled());
+      assertFalse(cell.isChecked());
+      assertFalse(wifi.isChecked());
+      cell.performClick();
+      assertTrue(config.getBoolean("source_isolation", false));
+      assertFalse(config.getBoolean("wifi_isolation", false));
+      wifi.performClick();
+      cell.performClick();
+      assertFalse(config.getBoolean("source_isolation", true));
+      assertTrue(config.getBoolean("wifi_isolation", false));
+
+      var point = new Coordinate(30, 110);
+      var request = LocationSessionService.applyIntent(app, point, LocationMode.MOCK);
+      assertFalse(request.getBooleanExtra("source_isolation", true));
+      assertTrue(request.getBooleanExtra("wifi_isolation", false));
+      dialog.dismiss();
+      SessionStore.update(app, point, LocationMode.MOCK, false, true);
+      settingsButton.performClick();
+      dialog = ShadowAlertDialog.getLatestAlertDialog();
+      content = dialog.getWindow().getDecorView();
+      cell = (CheckBox) find(content, "基站与 NMEA 隔离（高德 / 钉钉）");
+      wifi = (CheckBox) find(content, "Wi-Fi 扫描隔离（高德 / 钉钉）");
+      assertFalse(cell.isChecked());
+      assertTrue(wifi.isChecked());
+      assertFalse(cell.isEnabled());
+      assertFalse(wifi.isEnabled());
+      var debug = find(content, "Debug");
+      debug.performClick();
+      assertFalse(cell.isEnabled());
+      assertFalse(wifi.isEnabled());
+      SessionStore.stop(app, "");
+      refresh();
+      assertTrue(cell.isEnabled());
+      assertTrue(wifi.isEnabled());
+      debug.performClick();
+      assertTrue(cell.isEnabled());
+      assertTrue(wifi.isEnabled());
+      dialog.dismiss();
+    }
   }
 
   @Test

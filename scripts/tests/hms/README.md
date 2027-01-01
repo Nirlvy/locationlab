@@ -1,6 +1,6 @@
 # 华为 HMS 前台定位对照
 
-在已获授权的自有 Android 调试工程中使用 [HmsLocationCheckActivity.java](HmsLocationCheckActivity.java)。这个页面只读华为 Location Kit 的最近缓存和连续回调。宿主使用自己的包名、开发配置和签名，无需访问定点进程。定点的正式 APK 不包含这个页面或 HMS 依赖。
+在已获授权的自有 Android 调试工程中使用 [HmsLocationCheckActivity.java](HmsLocationCheckActivity.java)。这个页面只读华为 Location Kit 的最近缓存和连续回调。宿主使用自己的包名、开发配置和签名，无需访问栖点进程。栖点的正式 APK 不包含这个页面或 HMS 依赖。
 
 ## 接入自有调试应用
 
@@ -20,11 +20,11 @@ startActivity(new android.content.Intent(
     this, dev.nirlvy.locationlab.qa.HmsLocationCheckActivity.class));
 ```
 
-若要参与定点的 Root 限定范围测试，在该调试应用**已导出的主页**下另加下方 `intent-filter`，保留原有启动入口。只在 debug 清单中声明。测试页本身保持不导出，打开主页不会启动读取。使用独立 UID，在定点中手动选择该应用。仅核对 HMS 本身时可省略这一步。
+若要参与栖点的 Root 限定范围测试，在该调试应用**已导出的主页**下另加下方 `intent-filter`，保留原有启动入口。只在 debug 清单中声明。测试页本身保持不导出，打开主页不会启动读取。使用独立 UID，在栖点中手动选择该应用。仅核对 HMS 本身时可省略这一步。
 
 ```xml
 <intent-filter>
-    <action android:name="com.nirlvy.locationlab.action.TEST_RECEIVER" />
+    <action android:name="com.nirlvy.locus.action.TEST_RECEIVER" />
     <category android:name="android.intent.category.DEFAULT" />
 </intent-filter>
 ```
@@ -38,4 +38,4 @@ startActivity(new android.content.Intent(
 
 ## 编译检查
 
-在定点仓库根目录执行 `./scripts/tests/hms/check-compile.ps1`。脚本只编译测试页，用 JDK 17、Android API 37 和华为官方 Maven 的公开接口包，文件留在本地 `.tools/`。不会启动 Gradle、打包或签名。确认真实回调仍需在宿主项目和支持 HMS 的设备上实测。
+在栖点仓库根目录执行 `./scripts/tests/hms/check-compile.ps1`。脚本只编译测试页，用 JDK 17、Android API 37 和华为官方 Maven 的公开接口包，文件留在本地 `.tools/`。不会启动 Gradle、打包或签名。确认真实回调仍需在宿主项目和支持 HMS 的设备上实测。

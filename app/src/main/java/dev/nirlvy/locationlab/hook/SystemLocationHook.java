@@ -57,7 +57,7 @@ final class SystemLocationHook {
                 Context context = (Context) XposedHelpers.getObjectField(p.thisObject, "mContext");
                 start(context, p.thisObject);
               } catch (Throwable e) {
-                XposedBridge.log("DingDian: system context unavailable");
+                XposedBridge.log("Locus: system context unavailable");
               }
             }
           });
@@ -160,7 +160,7 @@ final class SystemLocationHook {
             }
           });
     } catch (Throwable e) {
-      XposedBridge.log("DingDian: system location hooks unavailable");
+      XposedBridge.log("Locus: system location hooks unavailable");
     }
   }
 
@@ -196,7 +196,7 @@ final class SystemLocationHook {
       // Overloads of the same entry point are one delivery route.
       if (installed) routes++;
     } catch (Throwable e) {
-      XposedBridge.log("DingDian: unavailable system route " + name + "." + method);
+      XposedBridge.log("Locus: unavailable system route " + name + "." + method);
     }
   }
 
