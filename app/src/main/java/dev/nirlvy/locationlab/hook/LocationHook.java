@@ -11,17 +11,24 @@ import dev.nirlvy.locationlab.MockFix;
 import dev.nirlvy.locationlab.SessionProvider;
 import dev.nirlvy.locationlab.SessionStore;
 import dev.nirlvy.locationlab.core.Coordinate;
-import dev.nirlvy.locationlab.core.Lease;
+import dev.nirlvy.locationlab.core.SessionSignal;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** App-scoped Android Location callbacks and objects; optional local source isolation. */
 public final class LocationHook implements IXposedHookLoadPackage {
-  private record Snapshot(
-      boolean active, double lat, double lon, long beat, boolean isolate, MockFix.Sample sample) {}
+  record Snapshot(SessionSignal signal, MockFix.Sample sample) {
+    boolean hasPoint(long now) {
+      return signal.hasPoint(now);
+    }
+
+    boolean isMasking(long now) {
+      return signal.isMasking(now);
+    }
+  }
 
   private static final MockFix.Sample DEFAULT_SAMPLE = MockFix.Sample.next();
-  private static final Snapshot OFF = new Snapshot(false, 0, 0, 0, false, DEFAULT_SAMPLE);
+  static final Snapshot OFF = new Snapshot(SessionSignal.OFF, DEFAULT_SAMPLE);
   private static volatile Snapshot snapshot = OFF;
   private static volatile boolean debug;
 
@@ -34,27 +41,40 @@ public final class LocationHook implements IXposedHookLoadPackage {
   private static final AtomicInteger callbacks = new AtomicInteger();
   private static final AtomicInteger objects = new AtomicInteger();
 
-  private static boolean enabled() {
-    Snapshot s = snapshot;
-    return Lease.alive(s.active, s.beat, SystemClock.elapsedRealtime(), 3500);
+  static Snapshot parseSnapshot(Bundle b) {
+    if (b == null) return OFF;
+    SessionSignal parsed =
+        SessionSignal.parse(
+            "all".equals(b.getString("scope")),
+            b.getBoolean("active"),
+            b.containsKey("lat") && b.containsKey("lon"),
+            b.getDouble("lat", Double.NaN),
+            b.getDouble("lon", Double.NaN),
+            b.getBoolean("mock_mask"),
+            b.getLong("beat", 0),
+            b.getBoolean("source_isolation", false));
+    return parsed.equals(SessionSignal.OFF) ? OFF : new Snapshot(parsed, MockFix.Sample.next());
+  }
+
+  static boolean masking() {
+    return snapshot.isMasking(SystemClock.elapsedRealtime());
   }
 
   static Coordinate selectedPoint() {
     Snapshot s = snapshot;
-    return Lease.alive(s.active, s.beat, SystemClock.elapsedRealtime(), 3500)
-        ? new Coordinate(s.lat, s.lon)
-        : null;
+    return s.hasPoint(SystemClock.elapsedRealtime()) ? s.signal.point() : null;
   }
 
   static boolean isolationEnabled() {
     Snapshot s = snapshot;
-    return s.isolate && Lease.alive(s.active, s.beat, SystemClock.elapsedRealtime(), 3500);
+    return s.signal.isolate() && s.hasPoint(SystemClock.elapsedRealtime());
   }
 
   private static void readSession(Context app) {
     try {
       Bundle extras = new Bundle();
       extras.putString("module_version", dev.nirlvy.locationlab.BuildConfig.VERSION_NAME);
+      extras.putString("signal_token", SessionProvider.SIGNAL_TOKEN);
       if (debug) {
         extras.putInt("sdk_routes", AmapSdkHook.routes());
         extras.putBoolean("used", used.getAndSet(false));
@@ -68,16 +88,7 @@ public final class LocationHook implements IXposedHookLoadPackage {
       Bundle b = app.getContentResolver().call(SessionProvider.URI, "read", null, extras);
       debug = b != null && b.getBoolean("debug");
       if (!debug) AmapSdkHook.clearReport();
-      snapshot =
-          b == null || !"all".equals(b.getString("scope"))
-              ? OFF
-              : new Snapshot(
-                  b.getBoolean("active"),
-                  b.getDouble("lat"),
-                  b.getDouble("lon"),
-                  b.getLong("beat"),
-                  b.getBoolean("source_isolation", false),
-                  MockFix.Sample.next());
+      snapshot = parseSnapshot(b);
     } catch (Exception e) {
       debug = false;
       AmapSdkHook.clearReport();
@@ -160,16 +171,16 @@ public final class LocationHook implements IXposedHookLoadPackage {
             if (!p.hasThrowable()) rewrite(p.getResult());
           }
         });
-    hook("getLatitude", () -> snapshot.lat);
-    hook("getLongitude", () -> snapshot.lon);
-    hook("getAccuracy", () -> snapshot.sample.accuracy());
-    hook("hasAccuracy", () -> true);
-    hook("getSpeed", () -> snapshot.sample.speed());
-    hook("hasSpeed", () -> true);
-    hook("getBearing", () -> snapshot.sample.bearing());
-    hook("hasBearing", () -> true);
-    hook("getAltitude", () -> snapshot.sample.altitude());
-    hook("hasAltitude", () -> true);
+    hook("getLatitude", s -> s.signal.point().latitude());
+    hook("getLongitude", s -> s.signal.point().longitude());
+    hook("getAccuracy", s -> s.sample.accuracy());
+    hook("hasAccuracy", s -> true);
+    hook("getSpeed", s -> s.sample.speed());
+    hook("hasSpeed", s -> true);
+    hook("getBearing", s -> s.sample.bearing());
+    hook("hasBearing", s -> true);
+    hook("getAltitude", s -> s.sample.altitude());
+    hook("hasAltitude", s -> true);
     hookMockFlag("isFromMockProvider");
     if (Build.VERSION.SDK_INT >= 31) hookMockFlag("isMock");
   }
@@ -200,13 +211,13 @@ public final class LocationHook implements IXposedHookLoadPackage {
   private static boolean rewrite(Object value) {
     if (AmapSdkHook.isSdkLocation(value)) return false;
     Snapshot s = snapshot;
-    if (!Lease.alive(s.active, s.beat, SystemClock.elapsedRealtime(), 3500)) return false;
+    if (!s.hasPoint(SystemClock.elapsedRealtime())) return false;
     if (value instanceof Location location) {
       // Updating the object closes the gap left by getter-only hooks when consumers copy fields,
       // parcel a fix, or pass it to native code. Preserve the real fix's timestamps, provider and
       // mock flag.
-      location.setLatitude(s.lat);
-      location.setLongitude(s.lon);
+      location.setLatitude(s.signal.point().latitude());
+      location.setLongitude(s.signal.point().longitude());
       location.setAccuracy(s.sample.accuracy());
       location.setAltitude(s.sample.altitude());
       location.setSpeed(s.sample.speed());
@@ -223,7 +234,7 @@ public final class LocationHook implements IXposedHookLoadPackage {
   }
 
   private interface Value {
-    Object get();
+    Object get(Snapshot snapshot);
   }
 
   private static void hook(String name, Value value) {
@@ -234,10 +245,12 @@ public final class LocationHook implements IXposedHookLoadPackage {
           new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam p) {
-              if (enabled() && !AmapSdkHook.isSdkLocation(p.thisObject)) {
+              Snapshot s = snapshot;
+              if (s.hasPoint(SystemClock.elapsedRealtime())
+                  && !AmapSdkHook.isSdkLocation(p.thisObject)) {
                 if (debug && ("getLatitude".equals(name) || "getLongitude".equals(name)))
                   used.set(true);
-                p.setResult(value.get());
+                p.setResult(value.get(s));
               }
             }
           });
@@ -254,7 +267,7 @@ public final class LocationHook implements IXposedHookLoadPackage {
           new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam p) {
-              p.setResult(false);
+              if (masking()) p.setResult(false);
             }
           });
     } catch (Throwable e) {

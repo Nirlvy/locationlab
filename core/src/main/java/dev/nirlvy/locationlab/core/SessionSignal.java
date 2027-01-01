@@ -1,0 +1,36 @@
+package dev.nirlvy.locationlab.core;
+
+/** Parsed app-side session state separating coordinate delivery from coordinate-free mock masking. */
+public record SessionSignal(Coordinate point, boolean mockMask, long beat, boolean isolate) {
+  public static final long TTL_MILLIS = 3500;
+  public static final SessionSignal OFF = new SessionSignal(null, false, 0, false);
+
+  public static SessionSignal parse(
+      boolean hasScopeAll,
+      boolean active,
+      boolean hasCoordinates,
+      double lat,
+      double lon,
+      boolean mockMask,
+      long beat,
+      boolean isolate) {
+    Coordinate point = null;
+    if (hasScopeAll && active && hasCoordinates) {
+      try {
+        point = new Coordinate(lat, lon);
+      } catch (IllegalArgumentException ignored) {
+      }
+    }
+    boolean mask = point != null || mockMask;
+    if (point == null && !mask) return OFF;
+    return new SessionSignal(point, mask, beat, point != null && isolate);
+  }
+
+  public boolean hasPoint(long now) {
+    return point != null && Lease.alive(true, beat, now, TTL_MILLIS);
+  }
+
+  public boolean isMasking(long now) {
+    return mockMask && Lease.alive(true, beat, now, TTL_MILLIS);
+  }
+}

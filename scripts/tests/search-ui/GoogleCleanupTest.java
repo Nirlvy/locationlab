@@ -235,6 +235,58 @@ public class GoogleCleanupTest {
   }
 
   @Test
+  public void delayedEnableReusesFreshFrameTimestampsAndRefreshesStaleOnes() {
+    var clock = shadowOf(Looper.getMainLooper());
+    var recorded = new ArrayList<Long>();
+    var custom =
+        new GoogleMockController(
+            app,
+            new GoogleMockController.Driver() {
+              TaskCompletionSource<Void> pending;
+
+              public boolean available() {
+                return true;
+              }
+
+              public Task<Void> setMode(boolean enabled) {
+                if (!enabled) return com.google.android.gms.tasks.Tasks.forResult(null);
+                pending = new TaskCompletionSource<>();
+                driver.pending = pending;
+                return pending.getTask();
+              }
+
+              public Task<Void> setLocation(Coordinate location) {
+                throw new AssertionError("Should invoke four-arg setLocation");
+              }
+
+              @Override
+              public Task<Void> setLocation(
+                  Coordinate location, long wallTime, long elapsedNanos, MockFix.Sample sample) {
+                recorded.add(elapsedNanos);
+                return com.google.android.gms.tasks.Tasks.forResult(null);
+              }
+            });
+    custom.start();
+    long t1 = SystemClock.elapsedRealtimeNanos();
+    custom.push(point, System.currentTimeMillis(), t1, MockFix.Sample.next());
+    clock.idleFor(Duration.ofMillis(200));
+    driver.finish(null);
+    assertEquals(List.of(t1), recorded);
+    custom.stop();
+    clock.idle();
+
+    recorded.clear();
+    custom.start();
+    long t2 = SystemClock.elapsedRealtimeNanos();
+    custom.push(point, System.currentTimeMillis(), t2, MockFix.Sample.next());
+    clock.idleFor(Duration.ofSeconds(2));
+    driver.finish(null);
+    assertEquals(List.of(0L), recorded);
+    custom.stop();
+    clock.idle();
+  }
+
+  @Test
   public void serviceWaitsForConfirmedShutdownBeforeStartingEitherMode() {
     shadowOf(app)
         .grantPermissions(

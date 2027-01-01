@@ -75,15 +75,18 @@ final class GoogleMockController {
     }
   }
 
+  private record Frame(
+      Coordinate point, long wallTime, long elapsedNanos, MockFix.Sample sample) {}
+
   private static final long SLOW_OPERATION_MS = 15_000;
+  private static final long MAX_FRAME_REUSE_NANOS = 1_000_000_000L;
   private static GoogleMockController instance;
   private final Driver driver;
   private final SharedPreferences prefs;
   private boolean desired, enabled, busy;
   private long pendingSince;
   private int accepted;
-  private Coordinate latest;
-  private MockFix.Sample latestSample;
+  private Frame latest;
   private String status, failure = "";
 
   static GoogleMockController get(Context context) {
@@ -163,7 +166,15 @@ final class GoogleMockController {
           }
           enabled = true;
           status = "Google 融合定位已启用，等待写入";
-          if (latest != null) push(latest, 0, 0, latestSample);
+          if (latest != null) {
+            Frame f = latest;
+            boolean fresh =
+                f.elapsedNanos() > 0
+                    && SystemClock.elapsedRealtimeNanos() - f.elapsedNanos()
+                        <= MAX_FRAME_REUSE_NANOS;
+            if (fresh) push(f.point(), f.wallTime(), f.elapsedNanos(), f.sample());
+            else push(f.point(), 0, 0, MockFix.Sample.next());
+          }
         });
   }
 
@@ -171,7 +182,6 @@ final class GoogleMockController {
   void cancelWrites() {
     desired = enabled = false;
     latest = null;
-    latestSample = null;
   }
 
   void stop() {
@@ -221,8 +231,7 @@ final class GoogleMockController {
 
   void push(Coordinate point, long wallTime, long elapsedNanos, MockFix.Sample sample) {
     if (!desired) return;
-    latest = point;
-    latestSample = sample;
+    latest = new Frame(point, wallTime, elapsedNanos, sample);
     if (!enabled || busy) return;
     complete(
         () -> driver.setLocation(point, wallTime, elapsedNanos, sample),

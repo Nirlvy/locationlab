@@ -66,7 +66,8 @@ public final class MockFix {
     fix.setBearingAccuracyDegrees(1f);
     if ("gps".equals(fix.getProvider())) {
       // Legacy SDK compatibility metadata, not a simulated GNSS status callback.
-      Bundle extras = new Bundle();
+      Bundle existing = fix.getExtras();
+      Bundle extras = existing == null ? new Bundle() : new Bundle(existing);
       extras.putInt("satellites", frame.satellites());
       extras.putInt("meanCn0", frame.meanCn0());
       extras.putInt("maxCn0", frame.maxCn0());

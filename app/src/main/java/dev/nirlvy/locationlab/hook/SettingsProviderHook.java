@@ -57,6 +57,7 @@ final class SettingsProviderHook {
 
   private static void installClass(Class<?> provider) {
     if (!installed.compareAndSet(false, true)) return;
+    boolean callHooked = false;
     try {
       XposedHelpers.findAndHookMethod(
           provider,
@@ -80,6 +81,11 @@ final class SettingsProviderHook {
               }
             }
           });
+      callHooked = true;
+    } catch (Throwable e) {
+      XposedBridge.log("DingDian: settings provider call hook unavailable");
+    }
+    try {
       XposedBridge.hookAllMethods(
           provider,
           "query",
@@ -113,8 +119,8 @@ final class SettingsProviderHook {
             }
           });
     } catch (Throwable e) {
-      installed.set(false);
-      XposedBridge.log("DingDian: settings provider hooks unavailable");
+      if (!callHooked) installed.set(false);
+      XposedBridge.log("DingDian: settings provider query hook unavailable");
     }
   }
 }

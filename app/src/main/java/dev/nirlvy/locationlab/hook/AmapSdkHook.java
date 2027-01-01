@@ -2,7 +2,6 @@ package dev.nirlvy.locationlab.hook;
 
 import android.location.Location;
 import android.os.Bundle;
-import android.os.SystemClock;
 import de.robv.android.xposed.*;
 import dev.nirlvy.locationlab.MockFix;
 import dev.nirlvy.locationlab.core.AmapCoordinates;
@@ -21,10 +20,7 @@ final class AmapSdkHook {
   private static final AtomicInteger skipped = new AtomicInteger();
   private static volatile int routes;
   private static volatile String error = "";
-
-  private record Delivery(double lat, double lon, String type, long time) {}
-
-  private static volatile Delivery last;
+  private static volatile String lastCoordType = "";
 
   static boolean isSdkLocation(Object object) {
     if (!(object instanceof Location)) return false;
@@ -45,7 +41,7 @@ final class AmapSdkHook {
                     new XC_MethodHook() {
                       @Override
                       protected void beforeHookedMethod(MethodHookParam p) {
-                        p.setResult(false);
+                        if (LocationHook.masking()) p.setResult(false);
                       }
                     })
                 .size();
@@ -114,7 +110,9 @@ final class AmapSdkHook {
   }
 
   static void clearReport() {
-    last = null;
+    rewrites.set(0);
+    skipped.set(0);
+    lastCoordType = "";
     error = "";
   }
 
@@ -122,13 +120,8 @@ final class AmapSdkHook {
     report.putInt("sdk_rewrites", rewrites.getAndSet(0));
     report.putInt("sdk_skipped", skipped.getAndSet(0));
     report.putString("sdk_error", error);
-    Delivery delivery = last;
-    if (delivery != null) {
-      report.putDouble("sdk_lat", delivery.lat);
-      report.putDouble("sdk_lon", delivery.lon);
-      report.putString("sdk_coord_type", delivery.type);
-      report.putLong("sdk_delivered_at", delivery.time);
-    }
+    String type = lastCoordType;
+    if (!type.isEmpty()) report.putString("sdk_coord_type", type);
   }
 
   private static final class Binding {
@@ -205,12 +198,7 @@ final class AmapSdkHook {
         // No reverse-geocoder key is configured. Never attach the original address to a new fix.
         address.invoke(copied, AmapCoordinates.debugAddress(LocationHook.collecting(), fix.point()));
         if (LocationHook.collecting()) {
-          last =
-              new Delivery(
-                  location.getLatitude(),
-                  location.getLongitude(),
-                  fix.type(),
-                  SystemClock.elapsedRealtime());
+          lastCoordType = fix.type();
           rewrites.incrementAndGet();
         }
         return copied;

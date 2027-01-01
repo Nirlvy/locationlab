@@ -12,6 +12,8 @@ public class MockFixTest {
   public void sampleJitterStaysWithinConfiguredBoundsAndVariesAcrossFrames() {
     Random random = new Random(42L);
     var accuracies = new HashSet<Float>();
+    var speeds = new HashSet<Float>();
+    var bearings = new HashSet<Float>();
     var altitudes = new HashSet<Double>();
     var satellites = new HashSet<Integer>();
     var cn0s = new HashSet<Integer>();
@@ -25,11 +27,15 @@ public class MockFixTest {
       assertTrue("meanCn0=" + s.meanCn0(), s.meanCn0() >= 30 && s.meanCn0() <= 40);
       assertTrue("maxCn0=" + s.maxCn0(), s.maxCn0() >= s.meanCn0());
       accuracies.add(s.accuracy());
+      speeds.add(s.speed());
+      bearings.add(s.bearing());
       altitudes.add(s.altitude());
       satellites.add(s.satellites());
       cn0s.add(s.meanCn0());
     }
     assertTrue(accuracies.size() > 50);
+    assertTrue(speeds.size() > 50);
+    assertTrue(bearings.size() > 50);
     assertTrue(altitudes.size() > 50);
     assertEquals(5, satellites.size());
     assertEquals(11, cn0s.size());

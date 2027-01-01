@@ -17,6 +17,8 @@ import java.util.HashSet;
 /** Read-only active test coordinates. Only the owner's built-in diagnostics can read detail. */
 public final class SessionProvider extends ContentProvider {
   public static final Uri URI = Uri.parse("content://" + SessionStore.PACKAGE + ".session");
+  public static final String SIGNAL_TOKEN =
+      BuildConfig.APPLICATION_ID + ":" + BuildConfig.VERSION_CODE + ":" + BuildConfig.VERSION_NAME;
 
   @Override
   public boolean onCreate() {
@@ -50,15 +52,29 @@ public final class SessionProvider extends ContentProvider {
             && !GlobalScope.application(caller, owner, callerPackage, SessionStore.PACKAGE))
       throw new SecurityException("不允许读取此会话");
     var audience = SessionStore.audience;
+    var p = SessionStore.prefs(getContext());
+    boolean live = SessionStore.active(getContext());
+    LocationMode mode = LocationMode.from(p.getString("mode", ""));
+    boolean hasSignalToken =
+        !diagnostic && extras != null && SIGNAL_TOKEN.equals(extras.getString("signal_token"));
+    boolean currentModule =
+        !diagnostic
+            && extras != null
+            && BuildConfig.VERSION_NAME.equals(extras.getString("module_version"));
     if (!system
         && caller != owner
         && (audience.restricted()
-            || !RootTestScope.trustedReader(getContext(), caller, callerPackage)))
-      return new Bundle();
-    var p = SessionStore.prefs(getContext());
+            || !RootTestScope.trustedReader(getContext(), caller, callerPackage))) {
+      if (!hasSignalToken || (audience.restricted() && !audience.permits(caller, callerPackage)))
+        return new Bundle();
+      boolean mask =
+          live && currentModule && (mode == LocationMode.MOCK || mode == LocationMode.ROOT);
+      Bundle signal = new Bundle();
+      signal.putBoolean("mock_mask", mask);
+      if (mask) signal.putLong("beat", SessionStore.beat());
+      return signal;
+    }
     var clients = SessionStore.clients;
-    boolean live = SessionStore.active(getContext());
-    LocationMode mode = LocationMode.from(p.getString("mode", ""));
     // In a restricted test only Android may obtain the point for normal location delivery.
     // This also closes direct session reads by app modules, including the chosen test client.
     if (!diagnostic && !system && audience.restricted()) return new Bundle();
@@ -92,8 +108,9 @@ public final class SessionProvider extends ContentProvider {
         live
             && mode == LocationMode.MOCK
             && current
-            && system
-            && SessionStore.currentConnection().state() == RootAvailability.State.SYSTEM;
+            && (system
+                ? SessionStore.currentConnection().state() == RootAvailability.State.SYSTEM
+                : hasSignalToken && caller != owner);
     boolean collect = debug && active;
     if (collect && system) {
       int count = Math.max(0, extras.getInt("system_replacements", 0));
@@ -162,7 +179,7 @@ public final class SessionProvider extends ContentProvider {
       result.putBoolean("reset_fault", true);
     result.putBoolean("active", active);
     result.putBoolean("debug", collect);
-    if (system) result.putBoolean("mock_mask", mockMask);
+    if (system || hasSignalToken) result.putBoolean("mock_mask", mockMask);
     // Never return a previous session’s coordinates.
     if (active || (diagnostic && live)) {
       Coordinate point = SessionStore.point(getContext());

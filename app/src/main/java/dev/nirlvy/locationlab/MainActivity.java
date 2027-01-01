@@ -892,7 +892,7 @@ public final class MainActivity extends Activity {
     String framework =
         "仅 Root 模块 · "
             + (connection.periodic()
-                ? "每秒向有效请求提供带模拟标记的位置，系统按请求条件决定是否投递。"
+                ? "每秒向有效请求提供测试位置，系统按请求条件决定是否投递。"
                 : "未接入定时更新。连接模块后将主动请求系统定位，等待可用数据。")
             + "\n系统模块："
             + (connected
@@ -1066,7 +1066,7 @@ public final class MainActivity extends Activity {
             "默认显示和输入国内常用的 GCJ-02，经度在前，纬度在后。点坐标行可切换百度 BD-09 或 WGS84。切换不会移动地图或修改正在输出的位置。中国大陆以外请使用"
                 + " WGS84。坐标转换存在误差。\n\n"
                 + "无 Root 模式需要选择定点为模拟位置应用。找不到入口时，可在权限检查页查看 ADB"
-                + " 方法。系统保留模拟标记，部分应用可能不采用。可在「设置」调整熄屏更新，开启 Debug 后可查看定位回调。\n\n"
+                + " 方法。Android 测试提供者产生的原始位置由平台标记为模拟位置，部分应用可能不采用。可在「设置」调整熄屏更新，开启 Debug 后可查看定位回调。\n\n"
                 + "免 Key 地图由 OpenFreeMap 提供，数据来自 OpenStreetMap /"
                 + " OpenMapTiles；加载地图会向服务方请求当前浏览区域。\n\n"
                 + "多源搜索查询系统、Photon、城镇地名和已配置密钥的高德、百度、腾讯地图。密钥在本机加密保存。点搜索后才提交关键词和指定城市，不附加手机定位。\n\n"

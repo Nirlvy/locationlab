@@ -414,6 +414,13 @@ public class ProviderRecoveryTest {
     assertEquals(frame.meanCn0(), gps.getExtras().getInt("meanCn0"));
     assertEquals(frame.maxCn0(), gps.getExtras().getInt("maxCn0"));
     assertNull(net.getExtras());
+
+    android.os.Bundle existing = new android.os.Bundle();
+    existing.putString("vendor_tag", "keep");
+    gps.setExtras(existing);
+    MockFix.fill(gps, TARGET, frame);
+    assertEquals("keep", gps.getExtras().getString("vendor_tag"));
+    assertEquals(frame.satellites(), gps.getExtras().getInt("satellites"));
   }
 
   @Test
