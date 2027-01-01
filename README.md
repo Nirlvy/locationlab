@@ -1,12 +1,14 @@
-# 定点 · LocationLab
+# 栖点 · Waypoint
 
-定点是 Android 固定位置测试工具。当前源码构建的 APK 要求 **Android 9 及以上，且系统支持 ARM64（`arm64-v8a`）**。安装一个 APK 即可使用地图选点、多源搜索、收藏和内置定位诊断。
+栖点（原「定点 / LocationLab」）是 Android 固定位置测试工具。当前源码构建的 APK 要求 **Android 9 及以上，且系统支持 ARM64（`arm64-v8a`）**。安装一个 APK 即可使用地图选点、多源搜索、收藏和内置定位诊断。
 
 **仅支持 32 位应用的设备**请保留或下载 [已发布的 0.3.7（26）](https://github.com/Nirlvy/locationlab/releases/tag/v0.3.7)（同时包含 ARM32 与 ARM64 地图库）。此后从源码或 Actions 构建的 APK 只包含 ARM64 地图库。
 
 [下载最新正式版](https://github.com/Nirlvy/locationlab/releases/latest) · [查看发布记录](https://github.com/Nirlvy/locationlab/releases) · [构建与发布](https://github.com/Nirlvy/locationlab/actions/workflows/publish-locationlab.yml)
 
 下载 `LocationLab-版本号.apk`。初次打开使用无 Root 模式，Debug 默认关闭。当前分支含尚未发布的改动，详见[开发验收台账](#开发验收台账)。
+
+**品牌变更**。栖点为新的显示名称；现有正式版的包名、签名和历史安装包名称均未改变。已安装用户不需要仅因品牌变更而卸载应用。本文后续涉及旧名称的记录均保留原有历史上下文。
 
 **升级与迁移**。官方 0.3.6 / 0.3.7（ARM64）先停止定位后可直接覆盖升级，保留收藏、选点和设置；使用系统模块的设备升级后请重启。0.3.5 及更早版本使用旧包名 `dev.nirlvy.locationlab` 与旧签名，与新版 `com.nirlvy.locationlab` 并存且不自动迁移，需停止旧版后手动记录坐标/密钥并在新版重新授权与配置作用域。
 
